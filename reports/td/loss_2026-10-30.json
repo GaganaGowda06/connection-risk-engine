@@ -1,0 +1,60 @@
+{
+ "day": "2026-10-30",
+ "files": 10,
+ "minutes_spanned": 519,
+ "minutes_with_zero_td_messages": 0,
+ "zero_minute_share": 0.0,
+ "messages_by_kind": {
+  "CA_MSG": 912059,
+  "SF_MSG": 2492908,
+  "CC_MSG": 143295,
+  "CT_MSG": 65061,
+  "CB_MSG": 70050,
+  "SG_MSG": 12169,
+  "SH_MSG": 750
+ },
+ "c_steps": 912059,
+ "discontinuous_steps": 60837,
+ "discontinuity_share": 0.06670292163116641,
+ "interposes": 143295,
+ "timestamps_corrected_share": 0.0,
+ "worst_areas_by_discontinuity": [
+  [
+   "WI",
+   3380,
+   28468
+  ],
+  [
+   "C1",
+   2443,
+   7205
+  ],
+  [
+   "NM",
+   2374,
+   5122
+  ],
+  [
+   "PX",
+   2050,
+   10484
+  ],
+  [
+   "M3",
+   1987,
+   7353
+  ]
+ ],
+ "since": "2026-10-30T07:50:39",
+ "blocks_of_24h_from_restart": [
+  {
+   "block_start_utc": "2026-10-30T07:51+00:00",
+   "minutes": 517,
+   "empty_minutes_by_message_time": 0,
+   "empty_share": 0.0,
+   "complete_24h": false,
+   "clean_day": false
+  }
+ ],
+ "duplicate_message_ids": 0
+}

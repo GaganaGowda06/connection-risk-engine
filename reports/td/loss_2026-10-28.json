@@ -1,48 +1,60 @@
 {
  "day": "2026-10-28",
- "files": 8,
- "minutes_spanned": 434,
- "minutes_with_zero_td_messages": 361,
- "zero_minute_share": 0.8317972350230415,
+ "files": 10,
+ "minutes_spanned": 570,
+ "minutes_with_zero_td_messages": 362,
+ "zero_minute_share": 0.6350877192982456,
  "messages_by_kind": {
-  "CA_MSG": 139921,
-  "CC_MSG": 33265,
-  "SF_MSG": 409706,
-  "CT_MSG": 37189,
-  "CB_MSG": 11661,
-  "SG_MSG": 2599,
-  "SH_MSG": 155
+  "CA_MSG": 393399,
+  "CC_MSG": 72851,
+  "SF_MSG": 1100757,
+  "CT_MSG": 54188,
+  "CB_MSG": 31104,
+  "SG_MSG": 6752,
+  "SH_MSG": 405
  },
- "c_steps": 139921,
- "discontinuous_steps": 15258,
- "discontinuity_share": 0.10904724808999364,
- "interposes": 33265,
+ "c_steps": 393399,
+ "discontinuous_steps": 31634,
+ "discontinuity_share": 0.08041199901372398,
+ "interposes": 72851,
  "timestamps_corrected_share": 0.0,
  "worst_areas_by_discontinuity": [
   [
    "WI",
-   629,
-   3899
-  ],
-  [
-   "WH",
-   447,
-   2665
+   1563,
+   12313
   ],
   [
    "PX",
-   440,
-   1792
+   1035,
+   4700
+  ],
+  [
+   "NM",
+   971,
+   2084
   ],
   [
    "C1",
-   415,
-   1036
+   969,
+   2706
   ],
   [
-   "Y8",
-   374,
-   3763
+   "X3",
+   892,
+   7015
   ]
- ]
+ ],
+ "since": "2026-10-28T07:36:28",
+ "blocks_of_24h_from_restart": [
+  {
+   "block_start_utc": "2026-10-28T07:37+00:00",
+   "minutes": 120,
+   "empty_minutes_by_message_time": 0,
+   "empty_share": 0.0,
+   "complete_24h": false,
+   "clean_day": false
+  }
+ ],
+ "duplicate_message_ids": 0
 }
