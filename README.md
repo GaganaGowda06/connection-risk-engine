@@ -69,6 +69,30 @@ To test the code: `uv sync`, `cp .env.example .env`, `uv run pytest`. Java 17 is
 
 Rebuilding results needs your own RDM keys and data: `rail-risk evaluate-baselines`, `train-network`, `evaluate-network --run-id RUN`, then the scripts in `scripts/` (for example `stage4_calibrate.py`, `stage4_score_test.py`, `stage5_build.py`, `make_sample_state.py`). PLAN.md and DECISIONS.md record the order and the run ids.
 
+## C# serving layer
+
+The `dotnet/` folder holds a small ASP.NET Core service that is a port of the serving layer only. It reads the same precomputed ledger as the Python service and answers the same endpoints (`/health`, `/risk`, `/connection`, `/inbound`, `/services`) with the same fields, run ids and status codes. It does not run the model, build features or evaluate anything, and it is not used in production. The Python service, model, data and published numbers are unchanged. It is a port and I do not claim C# production experience from it. The places where it differs from the Python service are written down in [dotnet/DIVERGENCES.md](dotnet/DIVERGENCES.md).
+
+How it was checked, all from the CI run of the `dotnet-port` branch: 87 xUnit unit and integration tests pass; 128 recorded Python requests and answers are replayed against the C# service in CI without Python; and a live comparison sends 4592 requests to both services, with 0 differences by value. No latency or capacity claim is made for the C# service.
+
+To build and run it without Docker, from the repository root (needs the .NET 10 SDK):
+
+```
+dotnet test dotnet/RailRisk.sln
+ASPNETCORE_URLS=http://127.0.0.1:8080 dotnet run --project dotnet/src/RailRisk.Api -c Release
+curl -s localhost:8080/health
+```
+
+With Docker, build from the repository root and mount a ledger directory read-only:
+
+```
+docker build -f dotnet/Dockerfile -t rail-risk-dotnet .
+docker run --rm -p 8080:8080 -v "$PWD/data/sample/state_oot:/state:ro" rail-risk-dotnet
+curl -s localhost:8080/health
+```
+
+The service reads the ledger named by `RAIL_SERVE_STATE`, which defaults to the committed sample ledger.
+
 ## Legacy
 
 The two-route model that came before the network rebuild is kept, and its reports are in `reports/legacy/`. Its Spark API and Streamlit page run under a compose profile: `docker compose --profile legacy up --build legacy-api legacy-ui`, with the API on port 8100 and the page on 8501. Its model is loaded by the MLflow `champion` alias. Its synthetic demo, which needs Java 17:
