@@ -51,6 +51,21 @@ service. Parity is checked on values, not on the text of numbers.
    it, so every endpoint answers 503 with "state not ready" and the reason. A ledger that exists but
    holds no hours behaves as in Python.
 
-10. Whole numbers in the query string. The port reads `limit` and `window_min` as whole numbers
-    only. I did not test whether the Python service also accepts forms such as 5.0, so a request
-    like that may be treated differently.
+10. Whole numbers in the query string. Settled by sending number forms to both services for
+    `limit` and `window_min` on `/services` and for `limit` on `/inbound`. The Python service
+    accepts surrounding spaces, a plus sign, leading zeros, a fraction of zeros only (5.0 and 5.00)
+    and single underscores between digits (5_0 reads as 50). It rejects 5.5, 1e1, 0x5, 5., .5, an
+    empty value, full-width digits, True, and anything below or above the limits. The first version
+    of the port accepted only 5, +5 and 05. It now accepts and rejects exactly the same forms, and
+    the live script sends all 19 forms to both services with no difference. The recorded fixtures
+    pin the result, so CI keeps it without Python. Numbers too large for 64 bits were not sent, and
+    both services are expected to answer 422 for them, which was not tested.
+
+How these differences are checked. `dotnet/parity/live_parity.py` starts the C# service and drives
+the Python service in process, sends both the same requests on the sample ledger and on four
+damaged copies and an empty ledger, and compares the answers by value. A 422 is compared on which
+inputs it rejected, not on its message. It also checks that a missing ledger file gives Python 200
+and the port 503, which is divergence 9. `dotnet/parity/record_fixtures.py` stores the Python
+answers for 128 requests, and the C# test ReplayTests replays them without Python. Both use the
+Python service with the MCT table path pointed at a file that does not exist, as the Python tests
+do, so the fallback in divergence 3 is not exercised.

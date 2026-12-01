@@ -91,6 +91,24 @@ internal static class Validation
         return values;
     }
 
+    // The forms the Python service accepts for a whole number in a query string, found by sending
+    // each form to it: surrounding spaces, a sign, leading zeros, single underscores between digits,
+    // and a fraction of zeros only (5.0, 5.00). Not accepted: 5.5, 1e1, 0x5, 5., .5, full-width digits.
+    private static readonly Regex WholeNumberPattern = new(@"^[+-]?[0-9]+(_[0-9]+)*(\.0+)?\z", RegexOptions.Compiled);
+
+    internal static bool TryWholeNumber(string text, out long value)
+    {
+        value = 0;
+        var t = text.Trim();
+        if (!WholeNumberPattern.IsMatch(t))
+        {
+            return false;
+        }
+
+        var whole = t.Split('.')[0].Replace("_", "", StringComparison.Ordinal);
+        return long.TryParse(whole, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
     /// <summary>A reader over the query string that collects every problem before failing.</summary>
     public sealed class Query(IQueryCollection q)
     {
@@ -154,7 +172,7 @@ internal static class Validation
                 return fallback;
             }
 
-            if (!int.TryParse(v, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var n))
+            if (!TryWholeNumber(v, out var n))
             {
                 _problems.Add(Problem("int_parsing", ["query", name], "Input should be a valid integer, unable to parse string as an integer", v));
                 return fallback;
@@ -167,7 +185,7 @@ internal static class Validation
                 return fallback;
             }
 
-            return n;
+            return (int)n;
         }
 
         public void ThrowIfInvalid()

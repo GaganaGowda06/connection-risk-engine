@@ -50,6 +50,12 @@ internal sealed class Api : IDisposable
     public async Task<(int Status, JsonElement Body)> PostRaw(string path, string json) =>
         await Read(await Client.PostAsync(path, new StringContent(json, System.Text.Encoding.UTF8, "application/json")));
 
+    public async Task<(int Status, JsonElement Body)> Send(string method, string url, string? json) =>
+        await Read(await Client.SendAsync(new HttpRequestMessage(new HttpMethod(method), url)
+        {
+            Content = json is null ? null : new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+        }));
+
     private static async Task<(int, JsonElement)> Read(HttpResponseMessage r)
     {
         using var doc = JsonDocument.Parse(await r.Content.ReadAsStringAsync());
