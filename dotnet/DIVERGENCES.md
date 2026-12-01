@@ -38,3 +38,19 @@ service. Parity is checked on values, not on the text of numbers.
 
 7. The `uptime_s` field. It is the seconds since each process started, so it differs on every run.
    The comparisons leave it out.
+
+8. The wording of 422 answers. For a malformed request both services answer 422 with a `detail`
+   list, and both reject the same inputs: a rid that is not 15 digits, a hub other than BHM, MAN or
+   BRI, a station code that is not three letters, a time not shaped YYYY-MM-DD[ T]HH:MM, and values
+   outside the limits. The type, message and extra fields inside each item differ, because the
+   Python text comes from its validation library. The one exception is a `/services` request with
+   neither origin nor dest, where both services return the same sentence.
+
+9. A missing ledger file. When the ledger file does not exist, the Python service creates an empty
+   ledger and reports "no data ingested yet". The port opens the ledger read-only and never creates
+   it, so every endpoint answers 503 with "state not ready" and the reason. A ledger that exists but
+   holds no hours behaves as in Python.
+
+10. Whole numbers in the query string. The port reads `limit` and `window_min` as whole numbers
+    only. I did not test whether the Python service also accepts forms such as 5.0, so a request
+    like that may be treated differently.

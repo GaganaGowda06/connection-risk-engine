@@ -1,22 +1,20 @@
-using RailRisk.Api.Ledger;
+using RailRisk.Api;
+using RailRisk.Api.Http;
 
 var builder = WebApplication.CreateBuilder(args);
-var app = builder.Build();
 
-// Same variable the Python service uses: a directory that holds state.sqlite.
-var stateDir = Environment.GetEnvironmentVariable("RAIL_SERVE_STATE") ?? "data/sample/state_oot";
-var ledgerPath = Path.Combine(stateDir, "state.sqlite");
-
-// Stage 1 only: a ledger-backed health stub. The full /health contract (provenance, freshness
-// guard, problems list) is built in Stage 3 and checked against the Python service in Stage 4.
-app.MapGet("/health", () =>
+// The same variables the Python service reads: a directory that holds state.sqlite, and the guard
+// file. They are read when the service is first needed, after every configuration source is loaded.
+builder.Services.AddSingleton(sp =>
 {
-    using var store = new LedgerStore(ledgerPath);
-    using var fresh = store.ReadMeta("fresh");
-    var clock = fresh?.RootElement.GetProperty("clock").GetString();
-    return Results.Ok(new { data_as_of = clock, hours_done = store.HoursCount() });
+    var cfg = sp.GetRequiredService<IConfiguration>();
+    return new ServiceContext(
+        cfg["RAIL_SERVE_STATE"] ?? "data/sample/state_oot",
+        GuardConfig.LoadFlagMin(cfg["RAIL_GUARD"]));
 });
 
+var app = builder.Build();
+Handlers.Map(app);
 app.Run();
 
 public partial class Program;
