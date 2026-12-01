@@ -59,7 +59,9 @@ service. Parity is checked on values, not on the text of numbers.
     of the port accepted only 5, +5 and 05. It now accepts and rejects exactly the same forms, and
     the live script sends all 19 forms to both services with no difference. The recorded fixtures
     pin the result, so CI keeps it without Python. Numbers too large for 64 bits were not sent, and
-    both services are expected to answer 422 for them, which was not tested.
+    both services are expected to answer 422 for them, which was not tested. The acceptance of
+    surrounding spaces and underscores is the behaviour of Python's int(), copied so that the two
+    services agree. It is not a designed feature of the API, and nothing relies on it.
 
 How these differences are checked. `dotnet/parity/live_parity.py` starts the C# service and drives
 the Python service in process, sends both the same requests on the sample ledger and on four

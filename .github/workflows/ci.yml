@@ -114,3 +114,34 @@ jobs:
           offline_plan          = true
           VARS
           terraform plan -input=false -var-file=offline-plan.tfvars -lock=false -no-color | tail -5
+
+  dotnet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dotnet
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: dotnet/global.json
+      - run: dotnet restore RailRisk.sln
+      - run: dotnet build RailRisk.sln --no-restore -c Release
+      - name: Test (unit, integration and the replay of recorded Python answers)
+        run: dotnet test RailRisk.sln --no-build -c Release
+      - name: Fail on any vulnerable package, direct or transitive
+        run: |
+          dotnet list RailRisk.sln package --vulnerable --include-transitive | tee vulnerable.txt
+          if grep -q "has the following vulnerable packages" vulnerable.txt; then
+            echo "vulnerable package found"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+      - name: Live comparison against the Python service
+        working-directory: .
+        run: |
+          uv sync --locked
+          uv run python dotnet/parity/live_parity.py --dll dotnet/src/RailRisk.Api/bin/Release/net10.0/RailRisk.Api.dll

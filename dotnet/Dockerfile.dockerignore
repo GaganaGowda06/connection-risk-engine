@@ -1,0 +1,9 @@
+# Used instead of the root .dockerignore for dotnet/Dockerfile. Everything is excluded, then the
+# few paths the build needs are let back in. No secrets, raw data or real ledger can enter.
+*
+!dotnet/
+!data/sample/state_oot/state.sqlite
+!reports/serving/guard_v2.json
+dotnet/**/bin/
+dotnet/**/obj/
+dotnet/**/TestResults/
