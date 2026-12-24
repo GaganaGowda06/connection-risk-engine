@@ -26,6 +26,7 @@ S5 = "reports/connections/stage5/test_relabel_comparison.md"
 S5J = "reports/connections/stage5/test_relabel_results.json"
 CL = "reports/capture_loss"
 PM = "reports/passenger/model.json"
+FT = "reports/final_test/results.json"
 WEEK = [Path(CL) / f"2026-10-{d}.json" for d in range(17, 24)]  # the Darwin week the README cites
 
 # number as written in the README -> files that hold it
@@ -45,6 +46,11 @@ CLAIMS = {
     **{n: [PM] for n in (
         "0.0725", "0.2766", "0.0616", "0.2446", "0.0278", "0.0551", "0.0262", "0.0538",
         "0.0468", "0.0540", "0.0472", "0.0525", "0.800", "0.780", "0.815", "0.0225", "0.0222",
+    )},
+    **{n: [FT] for n in (
+        "2.341", "3.492", "2.418", "3.757", "4.134", "4.13", "0.8003", "0.7946", "0.02015",
+        "0.03712", "-0.03769", "-0.0205", "0.0174", "0.0157", "0.04547", "0.10342", "0.0066",
+        "2.28", "2.312", "-0.13807", "0.05859", "108", "0.00086", "0.00054", "0.00118",
     )},
     "97.5": ["reports/route_overlap.json"],
     "0.035": [OOT, "reports/serving/oot_results.json"],

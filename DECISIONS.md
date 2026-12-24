@@ -247,3 +247,7 @@
 - The archive floor of 60 GB free is for the mirror. The final test writes about 5 GB and stops below 15 GB free.
 - A file that turns out to be cut short counts as missing: its day is dropped or becomes a daytime day, by the same rule for every day.
 - Reopen if: a rehearsal on open days stops matching the stored answers.
+
+## 2026-12-24: the final test was run, once
+- Frozen at f568025, run on the owner's go, 32 days. GOAL tests 2 to 5 pass on the headline group. The weak spots are in the README beside the result.
+- The 32 days are now used. No model, limit or method may be chosen on them and then reported as tested on them. A new claim needs days after 2026-12-21 or the days left out.

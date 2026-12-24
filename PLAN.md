@@ -1,6 +1,6 @@
 # PLAN
 
-Network-wide rebuild of the Connection Risk Engine. GOAL.md holds the nine pass/fail tests; every stage below says which it must pass. Current stage: **Stage 12 (final test)**, on the days already on disk; Stages 1 to 6 are closed, 8 to 11 are built.
+Network-wide rebuild of the Connection Risk Engine. GOAL.md holds the nine pass/fail tests; every stage below says which it must pass. Current stage: **Stage 12 (final test) is done**, scored once on 2026-12-24; Stages 1 to 6 are closed, 8 to 11 are built.
 
 ## Approach (from Stage 0 research, decisions and evidence in DECISIONS.md)
 - History: the community Darwin Push Port archive (ilovetrains.co.uk), mirrored to disk. It is unverified for licence and has no SLA, so everything needed is mirrored.
@@ -132,7 +132,12 @@ Fixed on the site after an independent review: chances shown for cancelled or ov
 Also: a demo day with made-up trains that CI starts and queries, a package audit in CI, and the test job split in two. All 8 checks passed on GitHub at commit 1991995.
 Limit: the model was fitted from an uncommitted tree (model.json says git_dirty true).
 
-### Stage 12: final test
+### Stage 12: final test - DONE 2026-12-24
+Result (reports/final_test/results.json, frozen at commit f568025, 32 days, none dropped, 0 parse errors): GOAL tests 2, 3, 4 and 5 pass on the headline group. Arrivals on 7 unseen routes: MAE 2.341 and 3.492 at 15 and 60 minutes against persistence 2.418 and 3.757; coverage 0.8003, worst route 0.7946; late-risk ECE 0.0174 and 0.0157. Changes on unseen trains or stations: Brier 0.04547 against 0.10342, ECE 0.0066, 19 of 20 stations pass.
+Weak spots: on the 9 full days alone test 2 fails at 15 minutes (CI -0.13807 to 0.05859); York fails on 108 rows; at BHM, MAN and BRI the older connection model is better by 0.00086 (CI 0.00054 to 0.00118). After the December timetable change (5 days) all four pass.
+GOAL check: 2 to 5 pass in the final test; 1, 6a, 7, 8 and 9 stand as in the README, 8 and 9 for the network service; 6b is not met.
+Stronger option: use the older connection model at BHM, MAN and BRI at the times it covers. It must be judged on new days, because these are now used.
+The sections below were written before the run.
 Freeze commit, models and thresholds, then score split=fresh_test once. Report before and after the 2026-12-13 timetable change separately. No more data is downloaded (my decision, 2026-12-24). The test uses the 32 days that are complete on disk (reports/data_quality/days.csv): 9 with both neighbouring days, scored in full, and 23 without, scored on trains that start and end between 05:00 and 21:00 UK time (the same as UTC on every one of these days). The 18 days with gaps and the 7 missing days are left out, and the report says so. The two groups are reported separately and together.
 Why daytime works without neighbours: most of a day's timetable is sent between 01:00 and 04:00 the same morning, so the day's own 24 files hold it.
 Daytime rule, built and rehearsed on the 14 validation days (src/rail_risk/passenger/daytime.py, reports/passenger/daytime_rehearsal.json; limits set before the first run). The same 1,386,247 rows were scored from the day's own files and from all files: no outcome changed (limit 0.1%), Brier difference CI -0.00003 to 0.00006 (limit 0.0005), 80% range share moved by 0.0001 (limit 0.01), 0.07% of rows up to two hours ahead were lost (limit 3%). Control: on two days, outside the window 0.5% of outcomes change, which would fail. Daytime trains are a little easier than all trains (Brier 0.0382 against 0.0398), so the two groups must stay separate in the report.
@@ -141,4 +146,4 @@ Limits of the rehearsal: the open days are in summer time and before the Decembe
 Final test script, built and rehearsed on open days (scripts/passenger_final.py, src/rail_risk/passenger/final.py): it scores the change model (c9049591) and the arrival model of the train pages (1e197857) in the same opening, because the locked days open only once, with the older network change model as a reference. `freeze` writes reports/final_test/freeze.json with the commit, a fingerprint of every model and settings file, the limits and the days; `run` stops if anything differs, parses the files on disk from both folders, scores, and writes results only when every day is done; a second run is refused. The headline is all days together, with full and daytime days, and the weeks before and after 2026-12-13, beside it.
 Rehearsal evidence: on five full validation days the change answers equal the stored ones with no difference; 5,856 arrival forecasts equal the earlier Stage 4 path with no difference; days parsed again from raw files split over two folders give identical rows. In a throwaway copy with two open days relabelled as locked, the real `run` was killed half way, resumed, finished, and refused to run again. Numbers on a mix of full and daytime validation days with gaps: reports/passenger/final_rehearsal.json (not a result: those days set the models up).
 Known limits: the first locked day (2026-10-26) does not see reports from the night before, which changed the arrival error by 0.0006 minutes in the rehearsal. The freshness guard is not scored, because every scored day is complete. With only three days, GOAL test 4 failed at 60 minutes in one rehearsal (CI -0.019 to 0.002), so it is the test closest to failing. Expected run: about 45 minutes and 5 GB.
-Next: commit, freeze, commit the freeze file, run once, all on a clear go.
+The run followed on the owner's go.
