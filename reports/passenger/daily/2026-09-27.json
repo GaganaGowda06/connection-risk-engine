@@ -1,0 +1,12 @@
+{
+ "day": "2026-09-27",
+ "run_id": "c9049591ba094f1ba30f0d2bc274cf6b",
+ "n": 7713,
+ "said": 0.9035,
+ "happened": 0.9212,
+ "brier": 0.03582,
+ "simple_brier": 0.06895,
+ "ece": 0.0176,
+ "range80": 0.797,
+ "alerts": []
+}

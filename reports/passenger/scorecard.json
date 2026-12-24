@@ -1,307 +1,333 @@
 {
- "run_id": "54439756242c401f95f2a07bf6b0bd3c",
+ "run_id": "c9049591ba094f1ba30f0d2bc274cf6b",
  "first_day": "2026-09-25",
  "last_day": "2026-10-08",
- "n": 398660,
- "said": 0.916,
- "happened": 0.921,
+ "n": 922854,
+ "said": 0.908,
+ "happened": 0.913,
  "bands": [
   {
    "from": 0.0,
    "to": 0.4,
-   "n": 15577,
-   "said": 0.09,
-   "happened": 0.104
+   "n": 40438,
+   "said": 0.088,
+   "happened": 0.091
   },
   {
    "from": 0.4,
    "to": 0.7,
-   "n": 15166,
-   "said": 0.579,
-   "happened": 0.629
+   "n": 35502,
+   "said": 0.571,
+   "happened": 0.583
   },
   {
    "from": 0.7,
    "to": 0.9,
-   "n": 35361,
-   "said": 0.828,
-   "happened": 0.839
+   "n": 86099,
+   "said": 0.818,
+   "happened": 0.827
   },
   {
    "from": 0.9,
    "to": 1.0,
-   "n": 332556,
-   "said": 0.98,
+   "n": 760815,
+   "said": 0.978,
    "happened": 0.982
+  }
+ ],
+ "groups": [
+  {
+   "name": "all",
+   "n": 922854,
+   "said": 0.908,
+   "happened": 0.913,
+   "error": 0.0398,
+   "simple_error": 0.0733
+  },
+  {
+   "name": "new_trains",
+   "n": 31174,
+   "said": 0.922,
+   "happened": 0.931,
+   "error": 0.0374,
+   "simple_error": 0.0584
+  },
+  {
+   "name": "new_stations",
+   "n": 141175,
+   "said": 0.915,
+   "happened": 0.919,
+   "error": 0.0386,
+   "simple_error": 0.0709
   }
  ],
  "leads": [
   {
    "minutes": 15,
-   "n": 19368,
-   "said": 0.663,
-   "happened": 0.675,
-   "error": 0.0722,
-   "simple_error": 0.2603
+   "n": 46198,
+   "said": 0.648,
+   "happened": 0.65,
+   "error": 0.0725,
+   "simple_error": 0.2766
   },
   {
    "minutes": 30,
-   "n": 51302,
-   "said": 0.875,
-   "happened": 0.877,
-   "error": 0.0404,
-   "simple_error": 0.1051
+   "n": 119263,
+   "said": 0.864,
+   "happened": 0.864,
+   "error": 0.0411,
+   "simple_error": 0.1138
   },
   {
    "minutes": 60,
-   "n": 108472,
-   "said": 0.939,
-   "happened": 0.942,
-   "error": 0.0269,
-   "simple_error": 0.0508
+   "n": 250912,
+   "said": 0.933,
+   "happened": 0.936,
+   "error": 0.0278,
+   "simple_error": 0.0551
   },
   {
    "minutes": 120,
-   "n": 110037,
-   "said": 0.939,
-   "happened": 0.943,
-   "error": 0.0368,
-   "simple_error": 0.0499
+   "n": 254028,
+   "said": 0.932,
+   "happened": 0.937,
+   "error": 0.0381,
+   "simple_error": 0.0543
   },
   {
    "minutes": 240,
-   "n": 109481,
-   "said": 0.935,
-   "happened": 0.943,
-   "error": 0.0439,
-   "simple_error": 0.0496
+   "n": 252453,
+   "said": 0.928,
+   "happened": 0.937,
+   "error": 0.0468,
+   "simple_error": 0.054
   }
  ],
  "stations": [
   {
    "crs": "BHM",
    "trained_on": true,
-   "n": 67468,
-   "said": 0.899,
-   "happened": 0.908
+   "n": 129129,
+   "said": 0.886,
+   "happened": 0.893
   },
   {
    "crs": "BRI",
    "trained_on": true,
-   "n": 5052,
-   "said": 0.884,
-   "happened": 0.875
+   "n": 22532,
+   "said": 0.878,
+   "happened": 0.869
   },
   {
    "crs": "CDF",
    "trained_on": true,
-   "n": 16355,
-   "said": 0.935,
-   "happened": 0.933
+   "n": 80075,
+   "said": 0.922,
+   "happened": 0.921
   },
   {
    "crs": "CRE",
    "trained_on": true,
-   "n": 16449,
-   "said": 0.909,
-   "happened": 0.922
+   "n": 33015,
+   "said": 0.905,
+   "happened": 0.916
   },
   {
    "crs": "DBY",
    "trained_on": false,
    "n": 16543,
-   "said": 0.927,
+   "said": 0.924,
    "happened": 0.921
   },
   {
    "crs": "DON",
    "trained_on": true,
-   "n": 12929,
-   "said": 0.924,
-   "happened": 0.939
+   "n": 27142,
+   "said": 0.918,
+   "happened": 0.928
   },
   {
    "crs": "EDB",
    "trained_on": true,
-   "n": 11095,
-   "said": 0.928,
-   "happened": 0.94
+   "n": 43097,
+   "said": 0.909,
+   "happened": 0.918
   },
   {
    "crs": "EXD",
    "trained_on": true,
-   "n": 4482,
-   "said": 0.887,
-   "happened": 0.866
+   "n": 16266,
+   "said": 0.911,
+   "happened": 0.906
   },
   {
    "crs": "GLC",
    "trained_on": true,
-   "n": 29846,
-   "said": 0.937,
-   "happened": 0.927
+   "n": 59892,
+   "said": 0.936,
+   "happened": 0.934
   },
   {
    "crs": "LDS",
    "trained_on": true,
-   "n": 24935,
-   "said": 0.931,
-   "happened": 0.943
+   "n": 112459,
+   "said": 0.916,
+   "happened": 0.923
   },
   {
    "crs": "LIV",
    "trained_on": false,
    "n": 28135,
-   "said": 0.912,
+   "said": 0.909,
    "happened": 0.929
   },
   {
    "crs": "MAN",
    "trained_on": true,
-   "n": 22294,
-   "said": 0.908,
-   "happened": 0.912
+   "n": 99564,
+   "said": 0.896,
+   "happened": 0.895
   },
   {
    "crs": "NCL",
    "trained_on": false,
    "n": 19762,
-   "said": 0.891,
+   "said": 0.89,
    "happened": 0.903
   },
   {
    "crs": "NOT",
    "trained_on": true,
-   "n": 1355,
-   "said": 0.886,
-   "happened": 0.883
+   "n": 13969,
+   "said": 0.903,
+   "happened": 0.908
   },
   {
    "crs": "PBO",
    "trained_on": true,
-   "n": 3489,
-   "said": 0.877,
-   "happened": 0.893
+   "n": 14616,
+   "said": 0.891,
+   "happened": 0.888
   },
   {
    "crs": "PRE",
    "trained_on": true,
-   "n": 8119,
-   "said": 0.915,
-   "happened": 0.929
+   "n": 31246,
+   "said": 0.916,
+   "happened": 0.927
   },
   {
    "crs": "RDG",
    "trained_on": false,
    "n": 76735,
-   "said": 0.923,
+   "said": 0.922,
    "happened": 0.919
   },
   {
    "crs": "SHF",
    "trained_on": true,
-   "n": 13186,
-   "said": 0.915,
-   "happened": 0.925
+   "n": 34093,
+   "said": 0.904,
+   "happened": 0.911
   },
   {
    "crs": "WVH",
    "trained_on": true,
-   "n": 14308,
-   "said": 0.943,
-   "happened": 0.958
+   "n": 24772,
+   "said": 0.926,
+   "happened": 0.936
   },
   {
    "crs": "YRK",
    "trained_on": true,
-   "n": 6123,
-   "said": 0.909,
-   "happened": 0.93
+   "n": 39812,
+   "said": 0.902,
+   "happened": 0.917
   }
  ],
  "days": [
   {
    "day": "2026-09-25",
-   "n": 31742,
-   "said": 0.919,
-   "happened": 0.927
+   "n": 73179,
+   "said": 0.914,
+   "happened": 0.919
   },
   {
    "day": "2026-09-26",
-   "n": 29115,
-   "said": 0.915,
-   "happened": 0.916
+   "n": 64085,
+   "said": 0.909,
+   "happened": 0.909
   },
   {
    "day": "2026-09-27",
-   "n": 9927,
-   "said": 0.915,
-   "happened": 0.924
+   "n": 26232,
+   "said": 0.903,
+   "happened": 0.91
   },
   {
    "day": "2026-09-28",
-   "n": 32556,
-   "said": 0.921,
-   "happened": 0.923
+   "n": 73666,
+   "said": 0.91,
+   "happened": 0.915
   },
   {
    "day": "2026-09-29",
-   "n": 31947,
-   "said": 0.931,
-   "happened": 0.942
+   "n": 73360,
+   "said": 0.923,
+   "happened": 0.932
   },
   {
    "day": "2026-09-30",
-   "n": 32134,
-   "said": 0.915,
-   "happened": 0.922
+   "n": 73110,
+   "said": 0.909,
+   "happened": 0.912
   },
   {
    "day": "2026-10-01",
-   "n": 31881,
-   "said": 0.911,
-   "happened": 0.913
+   "n": 73403,
+   "said": 0.907,
+   "happened": 0.909
   },
   {
    "day": "2026-10-02",
-   "n": 32154,
-   "said": 0.918,
-   "happened": 0.925
+   "n": 74199,
+   "said": 0.91,
+   "happened": 0.916
   },
   {
    "day": "2026-10-03",
-   "n": 28827,
-   "said": 0.919,
-   "happened": 0.924
+   "n": 64562,
+   "said": 0.911,
+   "happened": 0.916
   },
   {
    "day": "2026-10-04",
-   "n": 11181,
-   "said": 0.91,
-   "happened": 0.911
+   "n": 28627,
+   "said": 0.909,
+   "happened": 0.918
   },
   {
    "day": "2026-10-05",
-   "n": 31771,
-   "said": 0.917,
-   "happened": 0.922
+   "n": 74147,
+   "said": 0.895,
+   "happened": 0.898
   },
   {
    "day": "2026-10-06",
-   "n": 32360,
-   "said": 0.923,
-   "happened": 0.929
+   "n": 75424,
+   "said": 0.918,
+   "happened": 0.926
   },
   {
    "day": "2026-10-07",
-   "n": 31623,
-   "said": 0.89,
-   "happened": 0.892
+   "n": 74190,
+   "said": 0.88,
+   "happened": 0.877
   },
   {
    "day": "2026-10-08",
-   "n": 31442,
-   "said": 0.919,
+   "n": 74670,
+   "said": 0.917,
    "happened": 0.924
   }
  ]

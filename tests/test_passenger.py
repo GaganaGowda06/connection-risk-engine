@@ -2,6 +2,7 @@
 """The passenger site's clock, board and API on a small made-up day."""
 
 import json
+import os
 import sqlite3
 from datetime import date
 
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from rail_risk.passenger import api as A
 from rail_risk.passenger import board as B
+from rail_risk.passenger import demo as D
 from rail_risk.passenger import score as S
 from rail_risk.passenger.clock import Clock, parse_utc
 from rail_risk.serving import provenance as PV
@@ -111,7 +113,7 @@ def day(tmp_path):
 class FakeScorer:
     """Fixed answers, so these tests need no trained model."""
 
-    hubs, max_lead, max_gap, run_id = ("BHM", "MAN"), 60, 60, "fake"
+    hubs, min_lead, max_lead, max_gap, run_id = ("BHM", "MAN"), -10, 60, 60, "fake"
 
     def score(self, board, pairs, now):
         late = 0.2 if now < E("09:05") else 0.6
@@ -138,6 +140,8 @@ def client(day, monkeypatch):
     monkeypatch.setattr(A, "LEDGER", day / "ledger.sqlite")
     monkeypatch.setattr(A, "_local", type("L", (), {})())
     monkeypatch.setattr(A, "scorer", FakeScorer)
+    monkeypatch.setattr(A, "_trains", (0, {}))
+    A._asked.update(minute=0, by={})
     monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
     c = TestClient(A.app)
 
@@ -313,7 +317,172 @@ def test_a_station_without_the_model_and_a_missing_model_are_said_plainly(
     monkeypatch.undo()
     monkeypatch.setattr(A, "MODEL_CARD", tmp_path / "none.json")
     with pytest.raises(A.HTTPException, match="not here"):
-        A.scorer.__wrapped__()
+        A.scorer()
+
+
+def test_a_new_model_card_is_served_without_a_restart(monkeypatch, tmp_path):
+    card = tmp_path / "model.json"
+    monkeypatch.setattr(A, "MODEL_CARD", card)
+    monkeypatch.setattr(A, "MODELS", tmp_path)
+    monkeypatch.setattr(A, "Scorer", lambda path, guard: path.stem)
+    A._card_run.cache_clear()
+    A._load_scorer.cache_clear()
+    for k, run in enumerate(("one", "two", "one")):
+        (tmp_path / f"{run}.joblib").touch()
+        card.write_text(json.dumps({"run_id": run}))
+        os.utime(card, ns=(k, k))
+        assert A.scorer() == run
+    A._card_run.cache_clear()
+    A._load_scorer.cache_clear()
+
+
+# ---- what a passenger must not be told
+
+
+@pytest.fixture
+def altered(monkeypatch):
+    """Serve the board's trains with some stops changed: {(rid, station): {field: value}}."""
+    real = A.known_train
+
+    def set_to(changes):
+        def known(rid, now):
+            t = real(rid, now)
+            if t is None:
+                return None
+            calls = [{**c, **changes.get((rid, c["crs"]), {})} for c in t["calls"]]
+            return {**t, "calls": calls}
+
+        monkeypatch.setattr(A, "known_train", known)
+
+    return set_to
+
+
+JOURNEY = {"inbound": IN, "outbound": OUT, "hub": "BHM", "from": "BRI", "to": "EUS"}
+
+
+@pytest.mark.parametrize("where,word", [((IN, "BRI"), "Bristol"), ((OUT, "EUS"), "Euston")])
+def test_no_chance_when_the_train_is_cancelled_at_the_passengers_own_end(
+    client, altered, where, word
+):
+    c = client("08:21")
+    assert c.get("/api/change", params=JOURNEY).json()["chance_of_making_it"] == 0.8
+    altered({where: {"cancelled": 1}})
+    r = c.get("/api/change", params=JOURNEY).json()
+    assert r["chance_of_making_it"] is None and r["off"] and word in r["why_none"]
+
+
+def test_a_second_train_with_no_departure_report_stops_showing_a_chance(client, altered):
+    keep = {"cancelled": 0}
+    altered({(OUT, "BHM"): keep, (OUT, "EUS"): keep})
+    ask = lambda at: client(at).get("/api/change", params=JOURNEY).json()  # noqa: E731
+    assert ask("09:24")["chance_of_making_it"] is not None
+    r = ask("09:26")
+    assert r["chance_of_making_it"] is None and "no report has come in" in r["why_none"]
+    altered({(OUT, "BHM"): {**keep, "dep_est": E("09:50")}, (OUT, "EUS"): keep})
+    r = ask("09:31")
+    assert r["chance_of_making_it"] is None and "too late for the model" in r["why_none"]
+
+
+def test_a_late_train_is_still_found_until_it_leaves(client, day):
+    def find(at):
+        q = {"from": "BRI", "to": "BHM"}
+        return [t["rid"] for t in client(at).get("/api/trains", params=q).json()["trains"]]
+
+    assert find("08:00") == [IN]
+    assert find("08:02") == []  # overdue with no report at all: it may have gone
+    assert find("08:04") == []  # reported gone at 08:03
+    con = sqlite3.connect(day / "board.sqlite")
+    con.execute(
+        "UPDATE events SET actual = NULL, est = ? WHERE rid = ? AND event = 'dep'", (E("08:12"), IN)
+    )
+    con.commit()
+    con.close()
+    assert find("08:10") == [IN]
+    assert find("08:13") == []
+
+
+def test_a_direct_train_cut_short_can_still_start_a_journey(client, altered, monkeypatch):
+    """The first train also ran to Euston, until that part was cancelled."""
+    real = A.known_train
+
+    def known(rid, now):
+        t = real(rid, now)
+        if rid == IN:
+            t["calls"][-1] = {**t["calls"][-1], "crs": "EUS", "cancelled": gone}
+        return t
+
+    monkeypatch.setattr(A, "known_train", known)
+    gone = 0
+    assert ask_changes(client, "07:30").json()["changes"] == []
+    gone = 1
+    A._trains = (0, {})
+    found = ask_changes(client, "07:30").json()["changes"]
+    assert [c["inbound_rid"] for c in found] == [IN]
+
+
+def test_an_arrival_is_never_forecast_in_the_past(client, monkeypatch):
+    answer = {"p_miss": 0.1, "stale": False, "arrived": False}
+    now = E("08:21")
+    for given, want in (((-300, -60, 120), [0, 0, 120]), ((-300, -200, -100), None)):
+        monkeypatch.setattr(
+            FakeScorer, "score",
+            lambda self, b, pairs, t, g=given: [{**answer, "arrival": [now + x for x in g]}] * len(pairs),
+        )  # fmt: skip
+        got = client("08:21").get("/api/change", params=JOURNEY).json()["arrival_range"]
+        at = now - now % 10
+        assert got == (want and [A.iso(max(at, now + x)) for x in given])
+
+
+def test_trains_that_join_are_not_called_a_change(tmp_path):
+    make_day(tmp_path)
+    row = {
+        "main_rid": OUT,
+        "assoc_rid": IN,
+        "category": "JJ",
+        "tiploc": "NEWST",
+        "is_deleted": False,
+    }
+    write(tmp_path, "associations", [
+        {**row, "is_cancelled": False, "message_time": T("02:00")},
+        {**row, "is_cancelled": True, "message_time": T("08:30")},
+    ])  # fmt: skip
+    B.build(tmp_path, [DAY], tmp_path / "b.sqlite", tmp_path / "st.parquet", 1)
+    b = B.Board(tmp_path / "b.sqlite")
+    seen = [b.joined(IN, OUT, "NEWST", E(t)) for t in ("01:00", "03:00", "08:31")]
+    assert seen == [False, True, False]
+    assert not b.joined(IN, GONE, "NEWST", E("03:00"))
+
+
+def test_a_time_with_no_timetable_is_refused_rather_than_empty(client):
+    r = client("08:05").get("/api/trains", params={"from": "BRI", "at": "2026-10-20T08:00"})
+    assert r.status_code == 422 and "No timetable" in r.json()["detail"]
+
+
+def test_one_address_cannot_ask_without_end(client, monkeypatch):
+    monkeypatch.setattr(A, "PER_MINUTE", 3)
+    monkeypatch.setattr(A.time, "time", lambda: 600.0)
+    A._asked.update(minute=0, by={})
+    c = client("08:05")
+    codes = [c.get("/api/stations", params={"q": "bri"}).status_code for _ in range(5)]
+    assert codes == [200, 200, 200, 429, 429]
+    assert c.get("/").status_code == 200  # the pages themselves still load
+    monkeypatch.setattr(A.time, "time", lambda: 660.0)
+    assert c.get("/api/stations", params={"q": "bri"}).status_code == 200
+
+
+def test_only_the_newest_moment_is_kept_in_memory(client):
+    for at in ("08:05", "08:06", "08:07"):
+        client(at).get(f"/api/train/{IN}")
+        assert len(A._trains[1]) == 1
+
+
+def test_the_demo_day_works_without_any_real_data(tmp_path):
+    D.write_day(tmp_path)
+    n = B.build(tmp_path, [D.DAY], tmp_path / "b.sqlite", tmp_path / "stations.parquet", 1)
+    assert n["trains"] > 400 and n["cancels"] > 0
+    b = B.Board(tmp_path / "b.sqlite")
+    rid = b.candidates("AST", "dep", E("08:00"), E("09:00"), E("07:55"), dest="BHM")[0]
+    assert b.train(rid, E("07:55"))["calls"][0]["name"] == "Aston"
 
 
 # ---- the change model's inputs
@@ -354,7 +523,7 @@ def test_the_longest_silence_counts_the_one_still_running(day):
 def test_the_real_scorer_answers_in_the_shape_the_site_uses(day, monkeypatch):
     """FakeScorer stands in for it above, so the two must agree."""
     sc = object.__new__(S.Scorer)
-    sc.hubs, sc.max_lead, sc.max_gap, sc.run_id = ("BHM",), 60, 60, "x"
+    sc.hubs, sc.min_lead, sc.max_lead, sc.max_gap, sc.run_id = ("BHM",), -10, 60, 60, "x"
     sc.bar, sc.guard = {("*", -1): 0.5}, S.Guard(design="widen")
     monkeypatch.setattr(
         sc, "predict", lambda d: d.assign(p_model=0.3, arr_lo=1, arr_mid=2, arr_hi=9)

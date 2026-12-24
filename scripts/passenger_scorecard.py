@@ -2,28 +2,31 @@
 # ruff: noqa: E501
 """The public scorecard: what the site's model said on validation days against what happened.
 
-    uv run python scripts/passenger_scorecard.py
+    uv run python scripts/passenger_scorecard.py RUN
 
-Only services and stations the model never saw, and only while the first train had not arrived
+Every validation day (none was used to fit or calibrate), with the pairs whose trains or station
+were kept out of training shown apart, and only while the first train had not arrived
 (once it has, the answer is nearly certain and would flatter the score). Writes
-reports/passenger/scorecard.json for the run named in reports/passenger/model.json.
+scorecard.json beside the run's model card; promoting the run publishes both.
 """
 
+import argparse
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-REPORT = Path("reports/passenger")
-MODELS = Path("data/interim/passenger/models")
+from rail_risk.passenger import upkeep as U
+
 BANDS = [0.0, 0.4, 0.7, 0.9, 1.0]  # the four settings of the signal
 LEADS = [15, 30, 60, 120, 240]
 
 
 def main() -> None:
-    card = json.loads((REPORT / "model.json").read_text())
-    df = pd.read_parquet(MODELS / f"{card['run_id']}_validation.parquet")
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("run")
+    run = ap.parse_args().run
+    df = pd.read_parquet(U.MODELS / f"{run}_validation.parquet")
     df = df[df["in_arr_late_s"].isna() & df["horizon_min"].isin(LEADS)]
     df = df.assign(said=1 - df["p_miss"], made=1 - df["miss"], simple=1 - df["p_bar"])
 
@@ -37,14 +40,24 @@ def main() -> None:
     def error(g: pd.DataFrame, col: str) -> float:
         return round(float(np.mean((g[col] - g["made"]) ** 2)), 4)
 
-    band = np.clip(np.digitize(df["said"], BANDS[1:-1]), 0, len(BANDS) - 2)
+    band = np.clip(
+        np.digitize(np.floor(df["said"] * 100 + 0.5) / 100, BANDS[1:-1]), 0, len(BANDS) - 2
+    )
     out = {
-        "run_id": card["run_id"],
+        "run_id": run,
         "first_day": df["ssd"].min(),
         "last_day": df["ssd"].max(),
         **line(df),
         "bands": [
             {"from": BANDS[k], "to": BANDS[k + 1], **line(g)} for k, g in df.groupby(band)
+        ],
+        "groups": [
+            {"name": n, **line(g), "error": error(g, "said"), "simple_error": error(g, "simple")}
+            for n, g in (
+                ("all", df),
+                ("new_trains", df[df["in_held"] & df["out_held"] & ~df["held_hub"]]),
+                ("new_stations", df[df["held_hub"]]),
+            )
         ],
         "leads": [
             {"minutes": int(h), **line(g), "error": error(g, "said"), "simple_error": error(g, "simple")}
@@ -56,7 +69,7 @@ def main() -> None:
         ],
         "days": [{"day": d, **line(g)} for d, g in df.groupby("ssd")],
     }  # fmt: skip
-    (REPORT / "scorecard.json").write_text(json.dumps(out, indent=1) + "\n")
+    U.write_json(U.MODELS / run / "scorecard.json", out)
     print(
         json.dumps(
             {k: out[k] for k in ("run_id", "n", "said", "happened", "bands", "leads")}, indent=1

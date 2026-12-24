@@ -22,25 +22,25 @@
   "between_fitted_times_one_day": {
    "n": 7199,
    "missed": 0.0628,
-   "said": 0.0688,
+   "said": 0.0696,
    "brier": 0.0353,
    "simple_rule_brier": 0.0529,
-   "ece": 0.0079
+   "ece": 0.0081
   }
  },
  "changes": {
-  "offered": 100,
-  "with_a_chance": 92,
-  "with_a_next_train": 99,
+  "offered": 97,
+  "with_a_chance": 89,
+  "with_a_next_train": 96,
   "wrong": 0,
   "first": [],
-  "slowest_ms": 44
+  "slowest_ms": 48
  },
  "load_one_worker_8_users": {
-  "requests": 653,
+  "requests": 582,
   "errors": 0,
-  "per_second": 65,
-  "p95_ms": 339.3
+  "per_second": 58,
+  "p95_ms": 363.6
  },
  "restart_s": 1.2,
  "same_answers_after_kill": true

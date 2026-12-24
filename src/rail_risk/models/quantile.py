@@ -51,7 +51,9 @@ class Design:
         out = pd.DataFrame(index=df.index)
         for col in self.columns:
             if col in self.categories:
-                out[col] = pd.Categorical(df[col].astype(str), categories=self.categories[col])
+                v = df[col].astype(str)
+                known = self.categories[col]  # a value never seen in training is missing
+                out[col] = pd.Categorical(v.where(v.isin(known)), categories=known)
             else:
                 out[col] = df[col].astype(float)
         return out

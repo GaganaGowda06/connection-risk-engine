@@ -142,13 +142,37 @@ class Scorer:
         self.model, self.bar, self.config = blob["model"], blob["bar"], blob["config"]
         self.guard = Guard.from_json(json.loads(guard.read_text()))
         self.hubs = tuple(self.config["hubs"])
-        self.max_lead = max(self.config["horizons"])
+        self.min_lead, self.max_lead = min(self.config["horizons"]), max(self.config["horizons"])
         self.max_gap = self.config["max_gap_min"]
         self.p_cancel, self.width = _Between(self.model.p_cancel), _Between(blob["width"])
+        self.widths_file, self._widths = path.with_suffix("") / "widths.json", (0, {})
         self.iso = self.model.iso["lgbm"]
         self.fitted = sorted(self.iso)
         for b in (self.model.clf, *self.model.A.boosters.values(), *self.model.D.boosters.values()):
             b.params["num_threads"] = 1  # a handful of rows: threads only add waiting
+
+    def station_widths(self) -> dict:
+        """{day: {station: {lead: width}}}, reread when the daily upkeep has added a day."""
+        f = self.widths_file
+        changed = f.stat().st_mtime_ns if f.exists() else 0
+        if changed != self._widths[0]:
+            days = json.loads(f.read_text())
+            read = {
+                d: {hub: _Between({int(h): w for h, w in v.items()}) for hub, v in hubs.items()}
+                for d, hubs in days.items()
+            }
+            self._widths = (changed, read)
+        return self._widths[1]
+
+    def range_width(self, df: pd.DataFrame) -> np.ndarray:
+        """How far to stretch each arrival range: by the station's own last days when they were
+        worked out for that day, else by the width found on train days."""
+        known = self.station_widths()
+        days = df["plan_dep_out"].dt.tz_convert("Europe/London").dt.strftime("%Y-%m-%d")
+        return np.array([
+            known.get(d, {}).get(hub, self.width).get(h)
+            for d, hub, h in zip(days, df["hub"], df["horizon_min"], strict=True)
+        ])  # fmt: skip
 
     def calibrated(self, raw: np.ndarray, lead: np.ndarray) -> np.ndarray:
         out = np.empty(len(raw))
@@ -168,9 +192,7 @@ class Scorer:
         xb = x[M.FEATS_B].assign(p_phys=phys.astype("float32"))
         raw = self.model.clf.predict(xb, num_threads=1)
         q = self.model.A.raw(x)
-        w = np.maximum(q[:, 5] - q[:, 1], M.EPS_WIDTH) * np.array(
-            [self.width.get(h) for h in df["horizon_min"]]
-        )
+        w = np.maximum(q[:, 5] - q[:, 1], M.EPS_WIDTH) * self.range_width(df)
         return df.assign(
             p_model=self.calibrated(raw, df["horizon_min"].to_numpy()),
             arr_lo=q[:, 1] - w, arr_mid=q[:, 3], arr_hi=q[:, 5] + w,
@@ -182,7 +204,7 @@ class Scorer:
         df = rows(board, pairs, now)
         if df.empty:
             return out
-        ok = df["horizon_min"].le(self.max_lead) & df["out_dep_late_s"].isna()
+        ok = df["horizon_min"].between(self.min_lead, self.max_lead) & df["out_dep_late_s"].isna()
         ok &= df["gap"].between(df["mct_min"], self.max_gap)
         df = df[ok].reset_index(drop=True)
         if df.empty:

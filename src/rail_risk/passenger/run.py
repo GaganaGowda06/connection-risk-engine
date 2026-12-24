@@ -22,6 +22,7 @@ def main() -> None:
     ap.add_argument("--at", help="minute of the replay to begin at")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--port", type=int, default=8020)
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--workers", type=int, default=1)
     args = ap.parse_args()
     skip = parse_utc(args.at) - parse_utc(args.start) if args.at else 0
@@ -34,7 +35,7 @@ def main() -> None:
         RAIL_REPLAY_ANCHOR=str(time.time() - skip / args.speed),
         RAIL_REPLAY_SPEED=str(args.speed),
     )
-    uvicorn.run("rail_risk.passenger.api:app", port=args.port, workers=args.workers)
+    uvicorn.run("rail_risk.passenger.api:app", host=args.host, port=args.port, workers=args.workers)
 
 
 if __name__ == "__main__":

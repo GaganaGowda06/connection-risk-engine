@@ -11,6 +11,7 @@ Writes reports/passenger/checks.json.
 """
 
 import json
+import os
 import random
 import signal
 import sqlite3
@@ -198,6 +199,7 @@ def changes_check() -> dict:
 
 
 def serve(at: str, speed: str = "1") -> subprocess.Popen:
+    env = {**os.environ, "RAIL_REQUESTS_PER_MINUTE": "0"}  # the load test is one address
     p = subprocess.Popen(
         [
             sys.executable,
@@ -210,6 +212,7 @@ def serve(at: str, speed: str = "1") -> subprocess.Popen:
             "--port",
             str(PORT),
         ],
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

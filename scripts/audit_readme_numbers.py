@@ -25,6 +25,7 @@ REC = "reports/serving/recovery_after_sigkill.json"
 S5 = "reports/connections/stage5/test_relabel_comparison.md"
 S5J = "reports/connections/stage5/test_relabel_results.json"
 CL = "reports/capture_loss"
+PM = "reports/passenger/model.json"
 WEEK = [Path(CL) / f"2026-10-{d}.json" for d in range(17, 24)]  # the Darwin week the README cites
 
 # number as written in the README -> files that hold it
@@ -41,12 +42,17 @@ CLAIMS = {
     "-0.016": [S4], "-0.094": [S4], "0.058": [S4],
     "0.0861": ["reports/serving/oot_gap_second_look.json"],
     "0.0379": ["reports/serving/oot_gap_second_look.json"],
+    **{n: [PM] for n in (
+        "0.0725", "0.2766", "0.0616", "0.2446", "0.0278", "0.0551", "0.0262", "0.0538",
+        "0.0468", "0.0540", "0.0472", "0.0525", "0.800", "0.780", "0.815", "0.0225", "0.0222",
+    )},
+    "97.5": ["reports/route_overlap.json"],
     "0.035": [OOT, "reports/serving/oot_results.json"],
 }  # fmt: skip
 # README numbers that are not results: dates, run ids, versions, counts read from config, examples
 NOT_RESULTS = (
     "11 13 1 2 3 4 5 6 7 8 9 15 17 18 20 24 25 10 16 23 26 30 45 60 120 12 0 100 000 "
-    "2025 2026 2027 1e197857 c0a08ab4 cd4ac6e9 905346cb 8000 8100 8501 8011 17 90 00 01 08 09 19 49 2.5 55 503 "
+    "2025 2026 2027 1e197857 c0a08ab4 cd4ac6e9 905346cb 8000 8020 8100 8501 8011 17 90 00 01 08 09 19 49 2.5 55 503 "
 )
 
 

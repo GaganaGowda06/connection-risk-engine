@@ -11,17 +11,19 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import Path as UrlPath
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from rail_risk.config import load_routes
-from rail_risk.ingest.mct import load_mct_table, mct_lookup
+from rail_risk.ingest.mct import MCT_FILE, load_mct_table, mct_lookup
 from rail_risk.passenger.board import Board
 from rail_risk.passenger.clock import LONDON, Clock
 from rail_risk.passenger.score import Scorer
@@ -30,17 +32,26 @@ from rail_risk.serving import provenance as PV
 from rail_risk.serving.guard import Guard
 
 BOARD = Path(os.environ.get("RAIL_BOARD", "data/interim/passenger/board.sqlite"))
-LEDGER = Path(os.environ.get("RAIL_LEDGER", "data/interim/serve/state_demo/state.sqlite"))
+# an empty RAIL_LEDGER means that there are no train page forecasts, as in the demo
+_ledger = os.environ.get("RAIL_LEDGER", "data/interim/serve/state_demo/state.sqlite")
+LEDGER = Path(_ledger) if _ledger else None
 GUARD = Path(os.environ.get("RAIL_GUARD", "reports/serving/guard_v2.json"))
 CRS = r"^[A-Za-z]{3}$"
 RID = r"^\d{15}$"
-MODEL_CARD = Path("reports/passenger/model.json")
+MODEL_CARD = Path(os.environ.get("RAIL_CHANGE_CARD", "reports/passenger/model.json"))
+MCT = Path(os.environ.get("RAIL_MCT", MCT_FILE))
+DEMO = os.environ.get("RAIL_DEMO") == "1"
 MODELS = Path(os.environ.get("RAIL_CHANGE_MODELS", "data/interim/passenger/models"))
-SCORECARD = Path("reports/passenger/scorecard.json")
+SCORECARD = MODEL_CARD.parent / "scorecard.json"
 FIRST_HORIZON_MIN = 60
 LATER_S = 2 * 3600  # how far past the second train to look for the next ones
 MAX_LATER, MAX_SOONER = 3, 4
 SAFER_BY = 0.1  # suggest an earlier first train when it adds at least this much
+LOOK_BACK_S = 2 * 3600  # a train planned this long ago may still be about to leave
+OVERDUE_S = 300  # past its expected time by this much with no report, a train may have gone
+PER_MINUTE = int(
+    os.environ.get("RAIL_REQUESTS_PER_MINUTE", "300")
+)  # from one address; 0 is no limit
 STATIC = Path(__file__).parent / "static"
 OPERATORS = {
     "AW": "Transport for Wales", "CC": "c2c", "CH": "Chiltern Railways", "CS": "Caledonian Sleeper",
@@ -57,10 +68,29 @@ app = FastAPI(title="Passenger API", version="1.0")
 _local = threading.local()
 
 
+_asked: dict = {"minute": 0, "by": {}}
+
+
+def too_many(address: str) -> bool:
+    """Counts requests per address in the current minute, in this process. Behind a proxy every
+    visitor has the proxy's address, so the limit belongs there and is switched off here."""
+    minute = int(time.time() // 60)
+    if _asked["minute"] != minute:
+        _asked.update(minute=minute, by={})
+    _asked["by"][address] = _asked["by"].get(address, 0) + 1
+    return PER_MINUTE > 0 and _asked["by"][address] > PER_MINUTE
+
+
 @app.middleware("http")
 async def headers(request, call_next):
     """Answers change every minute, and the pages load nothing from anywhere else."""
-    r = await call_next(request)
+    if request.url.path.startswith("/api/") and too_many(
+        request.client.host if request.client else ""
+    ):
+        said = {"detail": "Too many requests from this address. Wait a minute and try again."}
+        r = JSONResponse(said, 429, {"Retry-After": "60"})
+    else:
+        r = await call_next(request)
     r.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
@@ -87,18 +117,28 @@ def modelled_routes() -> frozenset[tuple[str, str]]:
     return frozenset((r.origin, r.destination) for r in routes if not r.legacy)
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
+def _card_run(changed: int) -> str:
+    return json.loads(MODEL_CARD.read_text())["run_id"]
+
+
+@lru_cache(maxsize=2)
+def _load_scorer(run: str) -> Scorer:
+    return Scorer(MODELS / f"{run}.joblib", GUARD)
+
+
 def scorer() -> Scorer:
-    """The change model named in the committed model card, and no other."""
-    run = json.loads(MODEL_CARD.read_text())["run_id"] if MODEL_CARD.exists() else None
+    """The change model named in the model card, and no other. A promotion or a rollback rewrites
+    the card, and the next request uses the new run."""
+    run = _card_run(MODEL_CARD.stat().st_mtime_ns) if MODEL_CARD.exists() else None
     if run is None or not (MODELS / f"{run}.joblib").exists():
         raise HTTPException(503, "The change model is not here.")
-    return Scorer(MODELS / f"{run}.joblib", GUARD)
+    return _load_scorer(run)
 
 
 @lru_cache(maxsize=1)
 def mct_table():
-    return load_mct_table()
+    return load_mct_table(MCT)
 
 
 @lru_cache(maxsize=4096)
@@ -119,7 +159,7 @@ def board() -> Board:
     return b
 
 
-_trains: dict[tuple, dict | None] = {}
+_trains: tuple[int, dict] = (0, {})
 CACHE_S = 10
 _MISSING: dict = {}
 
@@ -127,15 +167,16 @@ _MISSING: dict = {}
 def known_train(rid: str, now: int) -> dict | None:
     """A train as known at the last whole 10 seconds, shared by every request in that time. It can
     be up to 10 seconds behind the clock and never ahead of it. Callers must not change it."""
+    global _trains
     at = now - now % CACHE_S
-    key = (BOARD, at, rid)
-    hit = _trains.get(key, _MISSING)
+    if _trains[0] != at:
+        _trains = (at, {})  # what was known 10 seconds ago is never asked for again
+    held = _trains[1]
+    hit = held.get((BOARD, rid), _MISSING)
     if hit is _MISSING:
-        t = board().train(rid, at)
-        if len(_trains) > 20_000:
-            _trains.clear()
-        _trains[key] = t
-        return t
+        hit = board().train(rid, at)
+        if _trains[0] == at:
+            held[BOARD, rid] = hit
     return hit
 
 
@@ -143,7 +184,7 @@ def ledger() -> sqlite3.Connection:
     """The scored ledger, refused when other model runs wrote it."""
     con = getattr(_local, "ledger", None)
     if con is None:
-        if not LEDGER.exists():
+        if LEDGER is None or not LEDGER.exists():
             raise HTTPException(503, "No predictions have been scored.")
         con = sqlite3.connect(f"file:{LEDGER}?mode=ro", uri=True, check_same_thread=False)
         con.row_factory = sqlite3.Row
@@ -186,7 +227,9 @@ def freshness(now: int) -> dict:
     reason = "no train data yet" if age is None else f"no train data for {age:.0f} minutes"
     return {
         "mode": clock().mode,
-        "label": clock().label(),
+        "label": "Demo with made-up trains. None of these trains are real."
+        if DEMO
+        else clock().label(),
         "now": iso(now),
         "last_message": iso(last),
         "data_age_min": age,
@@ -245,7 +288,7 @@ def predictions(t: dict, now: int) -> dict:
     """The newest arrival forecast per modelled destination that was scored by `now`."""
     crs = [c["crs"] for c in t["calls"]]
     pairs = [(o, d) for i, o in enumerate(crs) for d in crs[i + 1 :] if (o, d) in modelled_routes()]
-    if not pairs:
+    if not pairs or LEDGER is None:
         return {"items": [], "why_none": "This route is not covered by the prediction model yet."}
     rows = (
         ledger()
@@ -293,7 +336,8 @@ def predictions(t: dict, now: int) -> dict:
 def status() -> dict:
     now = clock().now()
     out = freshness(now)
-    ledger()
+    if LEDGER is not None:
+        ledger()
     row = board().con.execute("SELECT v FROM meta WHERE k = 'board'").fetchone()
     return {
         **out,
@@ -318,12 +362,38 @@ def stations_asked(origin: str, dest: str | None) -> tuple[str, str | None]:
     return o, d
 
 
-def leg_of(t: dict, o: str, d: str | None, lo: int, hi: int) -> tuple[dict, dict] | None:
+def window(at: str | None, minutes: int, now: int) -> tuple[int, int, int]:
+    """Where a search starts and ends, and the earliest planned departure it has to look at."""
+    lo = uk_time(at) if at else now
+    row = board().con.execute("SELECT v FROM meta WHERE k = 'board'").fetchone()
+    days = [datetime.fromisoformat(d).replace(tzinfo=LONDON) for d in json.loads(row[0])["days"]]
+    if not days[0].timestamp() <= lo < (days[-1] + timedelta(days=1)).timestamp():
+        raise HTTPException(422, "No timetable is loaded for that time.")
+    return lo, lo + minutes * 60, lo if at else lo - LOOK_BACK_S
+
+
+def catchable(c: dict, lo: int, now: int | None) -> bool:
+    """Whether a departure belongs in a search from `lo`. With `now` the question is what can still
+    be caught: a late train counts until it leaves, and one that has left does not."""
+    if now is None:
+        return c["dep"] >= lo
+    if c["dep_actual"] is not None:
+        return False
+    return max(c["dep"], c["dep_est"] or 0) >= now or (c["dep_delayed"] and c["dep_est"] is None)
+
+
+def leg_of(
+    t: dict, o: str, d: str | None, lo: int, hi: int, now: int | None = None
+) -> tuple[dict, dict] | None:
     """The stop where the train leaves `o` in the window and the later stop at `d` (or its end)."""
     calls = t["calls"]
     i = next(
-        (k for k, c in enumerate(calls) if c["crs"] == o and lo <= (c["dep"] or 0) <= hi), None
-    )
+        (
+            k for k, c in enumerate(calls)
+            if c["crs"] == o and c["dep"] is not None and c["dep"] <= hi and catchable(c, lo, now)
+        ),
+        None,
+    )  # fmt: skip
     if i is None:
         return None
     if d:
@@ -344,13 +414,13 @@ def trains(
     """Direct trains leaving a station from a UK local time (default now), at any station."""
     now, b = clock().now(), board()
     o, d = stations_asked(origin, dest)
-    lo = uk_time(at) if at else now
+    lo, hi, early = window(at, window_min, now)
     found = []
-    for rid in b.candidates(o, "dep", lo, lo + window_min * 60, now):
+    for rid in b.candidates(o, "dep", early, hi, now, waiting=not at):
         t = known_train(rid, now)
         if t is None:
             continue
-        leg = leg_of(t, o, d, lo, lo + window_min * 60)
+        leg = leg_of(t, o, d, lo, hi, None if at else now)
         if leg is None:
             continue
         found.append((t, *leg))
@@ -437,28 +507,42 @@ def judge(changes: list[Change], now: int) -> list[dict]:
         lead = scorer().max_lead * 60
         first = c.cz["dep"] - lead
         chance, why = None, None
-        if c.ca["cancelled"]:
+        if c.start and c.start["cancelled"]:
+            why = f"The first train is cancelled at {c.start['name']}."
+        elif c.finish and c.finish["cancelled"]:
+            why = f"The second train is cancelled at {c.finish['name']}."
+        elif c.ca["cancelled"]:
             why = "The first train no longer stops here."
         elif c.cz["cancelled"]:
             why = "The second train is cancelled here."
         elif c.cz["dep_actual"] is not None:
             why = "The second train has left."
+        elif board().joined(c.a["rid"], c.z["rid"], c.ca["tpl"], at):
+            why = "These trains join or split here, so you may not need to change. Ask staff which coaches to use."
         elif c.ca["tpl"] != c.cz["tpl"]:
             why = "These trains use separate parts of the station, which the model doesn't cover."
         elif not c.fits():
             why = "This change is outside what the model covers."
         elif at < first:
             why = f"The chance appears {lead // 3600} hours before the second train."
+        elif at > best(c.cz, "dep") + OVERDUE_S:
+            why = "The second train should have left by now, but no report has come in."
+        elif at > c.cz["dep"] - scorer().min_lead * 60:
+            why = "The second train is too late for the model to cover. Go by the gap now."
         elif s is None:
             why = "There isn't enough data to work this out."
         else:
             chance = round(1 - s["p_miss"], 3)
-        off = c.ca["cancelled"] or c.cz["cancelled"]
+        off = any(x["cancelled"] for x in (c.ca, c.cz, c.start, c.finish) if x)
         live = chance is not None
+        # a train still on its way cannot arrive in the past, and past the whole range it has
+        # probably arrived unreported
+        due = s["arrival"] if live and not s["arrived"] and s["arrival"][2] >= at else None
         out.append({
             "hub": {"crs": c.hub, "name": board().station_name(c.hub)},
             "chance_of_making_it": chance,
             "why_none": why,
+            "off": off,
             "first_score_at": iso(first) if not live and c.fits() and at < first else None,
             "scored_at": iso(at) if live else None,
             "minutes_needed": c.need,
@@ -467,7 +551,7 @@ def judge(changes: list[Change], now: int) -> list[dict]:
             "uncertain": s["stale"] if live else None,
             "inbound": stop_state(c.ca, "arr"),
             "outbound": stop_state(c.cz, "dep"),
-            "arrival_range": [iso(round(v)) for v in s["arrival"]] if live and not s["arrived"] else None,
+            "arrival_range": [iso(max(round(v), at)) for v in due] if due else None,
         })  # fmt: skip
     return out
 
@@ -503,28 +587,47 @@ def change(
     cz = next((c for c in z["calls"] if c["crs"] == hub and c["dep"] is not None), None)
     if ca is None or cz is None:
         raise HTTPException(422, f"Both trains must call at {b.station_name(hub)}.")
-    this = Change(a, ca, z, cz, hub)
-    later, sooner = [], []
+    own = end = None
+    if origin:
+        o, _ = stations_asked(origin, hub)
+        own = next(
+            (
+                c
+                for c in a["calls"]
+                if c["crs"] == o and c["dep"] is not None and c["seq"] < ca["seq"]
+            ),
+            None,
+        )
     if dest:
         _, d = stations_asked(hub, dest)
+        end = next(
+            (
+                c
+                for c in z["calls"]
+                if c["crs"] == d and c["arr"] is not None and c["seq"] > cz["seq"]
+            ),
+            None,
+        )
+    this = Change(a, ca, z, cz, hub, own, end)
+    later, sooner = [], []
+    if dest:
         lo = cz["dep"] + 1
         for t, x, y in trains_between(hub, d, lo, lo + LATER_S, now):
             if t["rid"] not in (inbound, outbound) and not (x["cancelled"] or y["cancelled"]):
                 later.append(Change(a, ca, t, x, hub, finish=y))
         later = sorted(later, key=lambda c: (c.finish["arr"], c.cz["dep"]))[:MAX_LATER]
         later.sort(key=lambda c: c.cz["dep"])
-    if origin and not ca["arr_actual"]:
-        o, _ = stations_asked(origin, hub)
-        own = next((c for c in a["calls"] if c["crs"] == o and c["dep"] is not None), None)
-        if own and own["dep"] > now:
-            for t, x, y in trains_between(o, hub, now, own["dep"] - 1, now):
-                c = Change(t, y, z, cz, hub, start=x)
-                if y["arr"] < ca["arr"] and c.fits() and not (x["cancelled"] or y["cancelled"]):
-                    sooner.append(c)
-            sooner = sooner[-MAX_SOONER:]
+    if own and not ca["arr_actual"] and own["dep"] > now:
+        for t, x, y in trains_between(o, hub, now, own["dep"] - 1, now):
+            c = Change(t, y, z, cz, hub, start=x)
+            if y["arr"] < ca["arr"] and c.fits() and not (x["cancelled"] or y["cancelled"]):
+                sooner.append(c)
+        sooner = sooner[-MAX_SOONER:]
     got = judge([this, *later, *sooner], now)
     out, after, before = got[0], got[1 : 1 + len(later)], got[1 + len(later) :]
     p = out["chance_of_making_it"]
+    if p is None and out["off"] and not cz["cancelled"] and not (end and end["cancelled"]):
+        p = 0.0  # only the first train is lost, so any earlier one that works is better
     safer = [
         (c, g) for c, g in zip(sooner, before, strict=True)
         if p is not None and (g["chance_of_making_it"] or 0) >= p + SAFER_BY
@@ -568,17 +671,20 @@ def changes(
     that a direct train or a better change beats at every point are left out."""
     now, b = clock().now(), board()
     o, d = stations_asked(origin, dest)
-    lo = uk_time(at) if at else now
-    hi = lo + window_min * 60
-    firsts = [t for r in b.candidates(o, "dep", lo, hi, now) if (t := known_train(r, now))]
-    direct = [x for t in firsts if (x := leg_of(t, o, d, lo, hi)) and not x[1]["cancelled"]]
-    direct = [(x["dep"], y["arr"]) for x, y in direct if not x["cancelled"]]
-    firsts = [t for t in firsts if leg_of(t, o, d, lo, hi) is None]
+    lo, hi, early = window(at, window_min, now)
+    live = None if at else now
+    rids = b.candidates(o, "dep", early, hi, now, waiting=not at)
+    firsts = [t for r in rids if (t := known_train(r, now))]
+    legs = {t["rid"]: leg_of(t, o, d, lo, hi, live) for t in firsts}
+    # a direct train that no longer gets there can still be the first half of a journey
+    runs = {r: x for r, x in legs.items() if x and not (x[0]["cancelled"] or x[1]["cancelled"])}
+    direct = [(x["dep"], y["arr"]) for x, y in runs.values()]
+    firsts = [t for t in firsts if t["rid"] not in runs]
     found, hidden = [], set()
     for hub in scorer().hubs:
         if hub in (o, d):
             continue
-        legs = [(t, *x) for t in firsts if (x := leg_of(t, o, hub, lo, hi))]
+        legs = [(t, *x) for t in firsts if (x := leg_of(t, o, hub, lo, hi, live))]
         if not legs:
             continue
         first, last = min(x[2]["arr"] for x in legs), max(x[2]["arr"] for x in legs)

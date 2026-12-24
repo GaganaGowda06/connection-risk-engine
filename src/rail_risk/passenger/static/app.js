@@ -61,7 +61,8 @@ setInterval(tick, 1000);
 
 // ---- chance: four bands, like the four aspects of a railway signal
 
-function band(p) {
+function band(chance) {
+  const p = Math.round(chance * 100) / 100; // the number on the page decides the colour
   if (p >= 0.9) return { word: "You should make it", tone: "go", lamps: ["", "", "go"] };
   if (p >= 0.7) return { word: "You'll probably make it", tone: "care", lamps: ["care", "", "care"] };
   if (p >= 0.4) return { word: "It could go either way", tone: "care", lamps: ["", "care", ""] };
@@ -85,7 +86,10 @@ function chanceChip(c) {
 
 const best = (s) => s.actual || s.expected || s.planned;
 const moved = (s) => hm(best(s)) !== hm(s.planned);
-const timeOf = (s) => (moved(s) ? [h("span", { class: "was" }, hm(s.planned)), " ", hm(best(s))] : hm(s.planned));
+const heard = (text) => h("span", { class: "sr" }, text);
+const timeOf = (s) => (moved(s) ? [heard("planned "), h("span", { class: "was" }, hm(s.planned)), heard(", now"), " ", hm(best(s))]
+  : s.status === "cancelled" ? [heard("cancelled "), hm(s.planned)] : hm(s.planned));
+const say = (text) => { const el = document.getElementById("say"); if (el.textContent !== text) el.textContent = text; };
 
 function stateOf(s) {
   if (s.status === "cancelled") return h("span", { class: "stop" }, "Cancelled");
@@ -336,9 +340,10 @@ async function change(q) {
   const ask = Object.fromEntries(["inbound", "outbound", "hub", "from", "to"].map((k) => [k, q.get(k)]));
   await live(() => get("change", ask), (c) => {
     const p = c.chance_of_making_it;
-    const b = p === null ? { word: c.outbound.status === "departed" ? "The second train has left" : c.outbound.status === "cancelled" || c.inbound.status === "cancelled" ? "This change won't work" : "Not worked out yet", tone: "", lamps: ["", "", ""] } : band(p);
+    const b = p === null ? { word: c.outbound.status === "departed" ? "The second train has left" : c.off ? "This change won't work" : "Not worked out yet", tone: "", lamps: ["", "", ""] } : band(p);
     const title = `Changing at ${c.hub.name}`;
     document.title = p === null ? title : `${percent(p)}: ${title}`;
+    say(p === null ? `${b.word}. ${c.why_none || ""}` : `${percent(p)} chance of making it. ${b.word}.`);
     const leg = (name, t, s, verb) => {
       const end = t.calls.at(-1).name;
       return h("section", { class: "card" }, h("h3", {}, name), h("p", { class: "small soft" }, `${t.operator} from ${t.calls[0].name} to ${end}`),
@@ -347,7 +352,7 @@ async function change(q) {
     };
     return [back(), h("h1", {}, title),
       h("section", { class: "card" },
-        h("div", { class: "answer" }, signal(b.lamps), h("div", { role: "status" },
+        h("div", { class: "answer" }, signal(b.lamps), h("div", {},
           p !== null && h("div", { class: `big ${b.tone}` }, percent(p)),
           h("div", { class: "word" }, b.word), h("p", { class: "small" }, sentence(c)))),
         h("dl", { class: "gap" },
@@ -386,12 +391,14 @@ async function scorecard() {
   const words = ["Under 40%", "40% to 69%", "70% to 89%", "90% or more"];
   await live(() => Promise.all([get("scorecard"), get("status")]).then(([c, s]) => ({ c, names: Object.fromEntries(s.connection_hubs.map((x) => [x.crs, x.name])) })), ({ c, names }) => [
     back(), h("h1", {}, "How often it was right"),
-    h("p", {}, `We checked ${c.n.toLocaleString("en-GB")} forecasts from ${day(c.first_day)} to ${day(c.last_day)}, for trains and stations the model hadn't learned from, before the first train had arrived. On average it said ${pc(c.said)} would make their change, and ${pc(c.happened)} did.`),
+    h("p", {}, `We checked ${c.n.toLocaleString("en-GB")} forecasts from ${day(c.first_day)} to ${day(c.last_day)}, days the model hadn't learned from, all made before the first train had arrived. On average it said ${pc(c.said)} would make their change, and ${pc(c.happened)} did.`),
     h("p", { class: "soft" }, "These days were also used to choose how the model is set up, so this isn't its final test. That will use later months it has never seen."),
     h("h2", {}, "When we said this, that happened"),
     table(["We said", "Average", "Made it", "Forecasts"], c.bands.map((b) => [words[[0, 0.4, 0.7, 0.9].indexOf(b.from)], pc(b.said), pc(b.happened), b.n.toLocaleString("en-GB")])),
+    c.groups && [h("h2", {}, "Trains and stations it had never met"),
+    h("p", {}, "Some groups of trains, and four stations, were kept out of its training. Error is 0 for a perfect forecast. The simple rule only looks at the gap in the timetable."),
+    table(["Forecasts for", "We said", "Made it", "Our error", "Simple rule"], c.groups.map((g) => [{ all: "All trains", new_trains: "Two new trains", new_stations: "New stations" }[g.name], pc(g.said), pc(g.happened), g.error.toFixed(3), g.simple_error.toFixed(3)]))],
     h("h2", {}, "How early it helps"),
-    h("p", {}, "Error is 0 for a perfect forecast. The simple rule only looks at the gap in the timetable."),
     table(["Before second train", "Our error", "Simple rule"], c.leads.map((l) => [l.minutes < 60 ? `${l.minutes} minutes` : l.minutes === 60 ? "1 hour" : `${l.minutes / 60} hours`, l.error.toFixed(3), l.simple_error.toFixed(3)])),
     h("h2", {}, "By station"),
     table(["Station", "We said", "Made it", "Forecasts"], c.stations.map((s) => [names[s.crs] + (s.trained_on ? "" : " *"), pc(s.said), pc(s.happened), s.n.toLocaleString("en-GB")]).sort((a, b) => a[0].localeCompare(b[0]))),
@@ -459,6 +466,7 @@ function route(e) {
   turn++;
   clearTimeout(timer);
   wake = null;
+  say("");
   cameFrom ||= !!e;
   const [path, query] = (location.hash.slice(1) || "/").split("?");
   const q = new URLSearchParams(query);

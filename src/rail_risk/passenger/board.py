@@ -24,6 +24,8 @@ TABLES = {
     "calls": "rid TEXT, seen REAL, seq INT, crs TEXT, tpl TEXT, arr INT, dep INT, cancelled INT",
     # each planned stop once, from the first timetable version that had it: what searches read
     "visits": "rid TEXT, crs TEXT, arr INT, dep INT, seen REAL",
+    # two trains that run as one from (JJ) or up to (VV) a place
+    "joins": "a TEXT, z TEXT, kind TEXT, tpl TEXT, t REAL, off INT",
     "events": (
         "rid TEXT, tpl TEXT, arr INT, dep INT, event TEXT, t INT, est INT, actual INT, "
         "delayed INT, plat TEXT, removed INT"
@@ -41,6 +43,7 @@ INDEXES = (
     "CREATE INDEX ix_visits_dep ON visits (crs, dep, rid, seen)",
     "CREATE INDEX ix_visits_arr ON visits (crs, arr, rid, seen)",
     "CREATE INDEX ix_visits_rid ON visits (rid, crs)",
+    "CREATE INDEX ix_joins ON joins (a, z)",
     "CREATE INDEX ix_calls_rid ON calls (rid, seen)",
     "CREATE INDEX ix_trains_rid ON trains (rid, seen)",
     "CREATE INDEX ix_events_rid ON events (rid, t)",
@@ -90,6 +93,16 @@ def build(
         found = train_pool_view(con, root, view, table, cols, days)
         if not found or con.execute(f"SELECT count(*) FROM {view}").fetchone()[0] == 0:
             raise ValueError(f"no readable {table} rows for {days[0]} to {days[-1]}")
+    joins = [
+        "main_rid",
+        "assoc_rid",
+        "category",
+        "tiploc",
+        "is_cancelled",
+        "is_deleted",
+        "message_time",
+    ]
+    has_joins = train_pool_view(con, root, "j", "associations", joins, days)
     con.execute(
         "CREATE TEMP TABLE st AS SELECT tiploc AS tpl, any_value(crs) AS crs, "
         f"any_value(coalesce(station_name, naptan_name)) AS name FROM '{station_ref}' "
@@ -158,6 +171,16 @@ def build(
                 SELECT tpl, rid[:8]::INT, min(epoch(message_time)) FROM p
                 WHERE cancelled AND tpl IN (SELECT tpl FROM st) GROUP BY rid, tpl"""),
         }  # fmt: skip
+        if has_joins:
+            n["joins"] = _copy(
+                con,
+                out,
+                "joins",
+                """
+                SELECT main_rid, assoc_rid, category, tiploc, epoch(message_time),
+                       (coalesce(is_cancelled, false) OR coalesce(is_deleted, false))::INT
+                FROM j WHERE category IN ('JJ', 'VV')""",
+            )
         n["visits"] = out.execute(
             "INSERT INTO visits SELECT rid, crs, arr, dep, min(seen) FROM calls "
             "WHERE crs IS NOT NULL GROUP BY rid, crs, arr, dep"
@@ -253,11 +276,28 @@ class Board:
                 c[f"{ev}_plat"] = e.get("plat")
         return {**t[0], "calls": calls} if calls else None
 
+    def joined(self, one: str, two: str, tpl: str, now: int) -> bool:
+        """Whether the two trains join or split at the place, by the newest message about them."""
+        r = self.con.execute(
+            "SELECT off FROM joins WHERE tpl = ? AND t <= ? AND ((a = ? AND z = ?) OR (a = ? AND z = ?)) "
+            "ORDER BY t DESC, rowid DESC LIMIT 1",
+            (tpl, now, one, two, two, one),
+        ).fetchone()
+        return r is not None and not r["off"]
+
     def candidates(
-        self, crs: str, by: str, lo: int, hi: int, now: int, dest: str | None = None
+        self,
+        crs: str,
+        by: str,
+        lo: int,
+        hi: int,
+        now: int,
+        dest: str | None = None,
+        waiting: bool = False,
     ) -> list[str]:
         """Trains planned at the station in the window in any version known at `now`, and with
-        `dest` only those that also call there."""
+        `dest` only those that also call there. With `waiting`, one planned
+        before `now` is left out once it has a departure report."""
         col = "dep" if by == "dep" else "arr"
         sql = (
             f"SELECT rid, {col} FROM visits c WHERE crs = ? AND {col} BETWEEN ? AND ? "
@@ -267,6 +307,12 @@ class Board:
         if dest:
             sql += "AND EXISTS (SELECT 1 FROM visits d WHERE d.rid = c.rid AND d.crs = ?) "
             args += (dest,)
+        if waiting:
+            sql += (
+                "AND (dep >= ? OR NOT EXISTS (SELECT 1 FROM events e WHERE e.rid = c.rid "
+                "AND e.event = 'dep' AND e.dep = c.dep AND e.actual IS NOT NULL AND e.t <= ?)) "
+            )
+            args += (now, now)
         rows = self.con.execute(sql + f"ORDER BY {col}, rid", args)
         return list(dict.fromkeys(r[0] for r in rows))
 
