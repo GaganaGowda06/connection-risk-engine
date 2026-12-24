@@ -228,3 +228,15 @@
 - 2026-12-24 Arrival ranges on the site are stretched per station and lead time from the station's previous seven days, because one width for all left new stations near 0.71 to 0.79. Seven and 14 days, with and without shrinking to the common width, gave about the same overall coverage; seven days without shrinking was the simplest. Chosen on validation days, so the final test is what proves it.
 - 2026-12-24 Several readings of the test week: the README said each test block was scored once. It was read for Stage 3, Stage 4, the second Stage 4 scoring, Stage 5 and the label fix. The README now says so.
 - 2026-12-24 LightGBM CVE-2026-92786 and pillow CVE-2026-137940 are accepted until a fix is released; the reasons are in .github/pip-audit-ignore.txt.
+- 2026-12-24 Final test data (my decision): use only the archive days already on disk and download nothing more. 32 of 57 days are complete. The 23 without complete neighbours are scored on daytime trains only, so the archive gaps and the mirror's 60 GB floor no longer block the test. Reopen if the rehearsal on validation days shows that the daytime rule changes the scores.
+
+## 2026-12-24: daily capture-loss job switched off, duplicate archive files removed
+- Decision: `com.railrisk.capture-loss` (daily 06:15) is unloaded and disabled. Its plist is kept. The owner approved this.
+- Reason: it downloaded about 226 MB a day and stored it twice, to measure a live capture that is parked. No more data is being fetched.
+- Removed: 1,116 files (10.3 GB) from `data/interim/loss_cache`, each compared byte for byte with its original in `data/raw/darwin_backfill` just before deletion. The originals are unchanged. 45 files with no identical original were kept.
+- Reopen if: live capture comes back into scope.
+
+## 2026-12-24: the daytime window is in UK time, and the rule is accepted
+- Decision: a complete day without complete neighbours is scored on pairs whose two trains both run between 05:00 and 21:00 UK time, built from that day's own 24 files.
+- Reason: the archive cuts its files at UK midnight. A UTC window would have made the rehearsal, which is in summer time, an hour easier than the winter days. The limits were set before the first run and all four held (reports/passenger/daytime_rehearsal.json).
+- Reopen if: the locked days turn out to carry their timetable later than 04:00.
