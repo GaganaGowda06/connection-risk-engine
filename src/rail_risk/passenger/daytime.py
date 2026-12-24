@@ -11,7 +11,7 @@ scripts/passenger_rehearse_daytime.py measures what this costs on open days, whe
 """
 
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
@@ -22,7 +22,7 @@ from rail_risk.connections import build as B
 from rail_risk.ingest import pport_extract as P
 
 START_HOUR, END_HOUR = 5, 21  # UK time; an end at 21:00 leaves three hours for a late arrival
-MESSAGES = ("schedules", "schedule_points", "stop_updates")
+MESSAGES = ("schedules", "schedule_points", "associations", "stop_updates")
 
 
 def own_files(root: Path, day: date, dest: Path) -> int:
@@ -32,13 +32,14 @@ def own_files(root: Path, day: date, dest: Path) -> int:
     if shut:
         raise PermissionError(f"{day} is locked until the final test")
     hours = 0
-    for table in MESSAGES:
-        d = dest / table / f"service_date={day}"
+    # a train of the night before still running is filed under its own service date
+    for table, ssd in [*((t, day) for t in MESSAGES), ("stop_updates", day - timedelta(days=1))]:
+        d = dest / table / f"service_date={ssd}"
         d.mkdir(parents=True)
         files = sorted((root / table / d.name).glob(f"{day}_*.parquet"))
         for f in files:
             (d / f.name).symlink_to(f.resolve())
-        hours = len(files)
+        hours = max(hours, len(files))
     P.stop_actuals_for_day(dest, day)
     return hours
 

@@ -240,3 +240,10 @@
 - Decision: a complete day without complete neighbours is scored on pairs whose two trains both run between 05:00 and 21:00 UK time, built from that day's own 24 files.
 - Reason: the archive cuts its files at UK midnight. A UTC window would have made the rehearsal, which is in summer time, an hour easier than the winter days. The limits were set before the first run and all four held (reports/passenger/daytime_rehearsal.json).
 - Reopen if: the locked days turn out to carry their timetable later than 04:00.
+
+## 2026-12-24: the final test covers both models the site shows
+- Decision: the one opening of the locked days scores the change model and the arrival model together. The headline group is all scored days together, fixed in the code before the freeze.
+- Reason: the days open once. Scoring only the change model would leave the arrival forecasts on the train pages without a test on unseen weeks. The arrival model needs no route history, so it can be scored from the same files.
+- The archive floor of 60 GB free is for the mirror. The final test writes about 5 GB and stops below 15 GB free.
+- A file that turns out to be cut short counts as missing: its day is dropped or becomes a daytime day, by the same rule for every day.
+- Reopen if: a rehearsal on open days stops matching the stored answers.
