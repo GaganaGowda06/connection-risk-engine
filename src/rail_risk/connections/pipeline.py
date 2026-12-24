@@ -63,12 +63,15 @@ def _targets(df: pd.DataFrame):
     return selA, selD, df["in_late_final_min"].to_numpy(), df["out_late_final_min"].to_numpy()
 
 
-def fit_all(tr: pd.DataFrame, va: pd.DataFrame, log=print, grid=GRID_C) -> ConnModel:
+def fit_all(tr: pd.DataFrame, va: pd.DataFrame | None, log=print, grid=GRID_C) -> ConnModel:
+    """Without va the calibration uses the out-of-fold train rows alone, so that validation days
+    stay out of the model altogether."""
     t0 = time.time()
     xt, yt = M.prep(tr), tr["miss"].to_numpy(float)
-    xv, yv = M.prep(va), va["miss"].to_numpy(float)
+    if va is not None:
+        xv, yv = M.prep(va), va["miss"].to_numpy(float)
+        vA, vD, vaT, vdT = _targets(va)
     sA, sD, aT, dT = _targets(tr)
-    vA, vD, vaT, vdT = _targets(va)
     pc = M.fit_p_cancel(tr)
     folds = [DD.fold_split(tr, k) for k in range(DD.N_FOLDS)]
 
@@ -83,21 +86,22 @@ def fit_all(tr: pd.DataFrame, va: pd.DataFrame, log=print, grid=GRID_C) -> ConnM
         log(f"fold {k} quantile heads {time.time() - t0:.0f}s")
     finalA, finalD = fit_qs(np.ones(len(tr), bool))
     # one conformal scale per head from the pooled out-of-group rows
-    for sel, tgt, vsel, vtgt, ix in (
-        (sA, aT, vA, vaT, 0),
-        (sD, dT, vD, vdT, 1),
-    ):
+    for sel, tgt, ix in ((sA, aT, 0), (sD, dT, 1)):
         raw_oof = np.full((len(tr), len(M.LEVELS)), np.nan)
+        if ix == 0:
+            oof_a = raw_oof  # filled below
         for k, (_, tem) in enumerate(folds):
             m = tem & sel
             if m.any():
                 raw_oof[m] = fold_models[k][ix].raw(xt[m])
         head = (finalA, finalD)[ix]
-        rv = head.raw(xv[vsel])
         ok = ~np.isnan(raw_oof[:, 0]) & sel
-        lo = np.concatenate([raw_oof[ok, 1], rv[:, 1]])
-        hi = np.concatenate([raw_oof[ok, 5], rv[:, 5]])
-        y = np.concatenate([tgt[ok], vtgt[vsel]])
+        lo, hi, y = raw_oof[ok, 1], raw_oof[ok, 5], tgt[ok]
+        if va is not None:
+            vsel, vtgt = ((vA, vaT), (vD, vdT))[ix]
+            rv = head.raw(xv[vsel])
+            lo, hi = np.concatenate([lo, rv[:, 1]]), np.concatenate([hi, rv[:, 5]])
+            y = np.concatenate([y, vtgt[vsel]])
         w = np.maximum(hi - lo, M.EPS_WIDTH)
         s = np.maximum(lo - y, y - hi) / w
         n = len(s)
@@ -119,7 +123,7 @@ def fit_all(tr: pd.DataFrame, va: pd.DataFrame, log=print, grid=GRID_C) -> ConnM
     xb = xt[M.FEATS_B].assign(p_phys=p_oof.astype("float32"))
     # tune the classifier on two folds
     scores = []
-    for g in grid:
+    for g in grid if len(grid) > 1 else []:  # one choice needs no trial fits
         ll = []
         for k in (0, 1):
             trm, tem = folds[k]
@@ -127,7 +131,7 @@ def fit_all(tr: pd.DataFrame, va: pd.DataFrame, log=print, grid=GRID_C) -> ConnM
             ll.append(_logloss(c.predict(xb[tem]), yt[tem]))
         scores.append(float(np.mean(ll)))
         log(f"classifier grid {g} fold log loss {scores[-1]:.5f} {time.time() - t0:.0f}s")
-    best = grid[int(np.argmin(scores))]
+    best = grid[int(np.argmin(scores))] if scores else grid[0]
     oof = {n: np.full(len(tr), np.nan) for n in NAMES}
     oof["phys"] = p_oof
     for trm, tem in folds:
@@ -138,12 +142,18 @@ def fit_all(tr: pd.DataFrame, va: pd.DataFrame, log=print, grid=GRID_C) -> ConnM
     lr = M.Logistic().fit(xt, yt)
     model = ConnModel(finalA, finalD, pc, clf, lr, meta={"clf_params": best, "grid": scores})
     # isotonic on the pooled out-of-group scores
-    rv = model.raw(va)
-    hv = va["horizon_min"].to_numpy().astype(int)
     ht = tr["horizon_min"].to_numpy().astype(int)
-    for n in NAMES:
-        p = np.concatenate([oof[n], rv[n].to_numpy()])
-        model.iso[n] = M.fit_isotonic(p, np.concatenate([yt, yv]), np.concatenate([ht, hv]))
+    if va is None:
+        for n in NAMES:
+            model.iso[n] = M.fit_isotonic(oof[n], yt, ht)
+    else:
+        rv = model.raw(va)
+        hv = va["horizon_min"].to_numpy().astype(int)
+        for n in NAMES:
+            p = np.concatenate([oof[n], rv[n].to_numpy()])
+            model.iso[n] = M.fit_isotonic(p, np.concatenate([yt, yv]), np.concatenate([ht, hv]))
     model.meta["oof"] = {n: float(np.mean((oof[n] - yt) ** 2)) for n in NAMES}
+    if va is None:  # the inbound head's quantiles from folds that left the group out
+        model.meta["oof_a"] = oof_a
     log(f"fit done {time.time() - t0:.0f}s")
     return model

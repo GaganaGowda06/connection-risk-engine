@@ -73,7 +73,8 @@ def _listing(sizes: dict[int, int]) -> str:
     return f"[{items}]"
 
 
-def test_mirror_fetches_once_records_gaps_and_hashes(tmp_path):
+def test_mirror_fetches_once_records_gaps_and_hashes(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "free_bytes", lambda p: 100 * archive.GB)
     files = {archive.hour_path(DAY, 0): b"aaa", archive.hour_path(DAY, 1): b"bbbb"}
     client = _fake_client(files, _listing({0: 3, 1: 4}))
     m = archive.Manifest(tmp_path / "m.sqlite")
@@ -89,7 +90,8 @@ def test_mirror_fetches_once_records_gaps_and_hashes(tmp_path):
     assert (again.fetched, again.skipped) == (0, 24)
 
 
-def test_mirror_retries_then_marks_failed_on_size_mismatch(tmp_path):
+def test_mirror_retries_then_marks_failed_on_size_mismatch(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "free_bytes", lambda p: 100 * archive.GB)
     client = _fake_client({archive.hour_path(DAY, 0): b"aaa"}, _listing({0: 99}))
     m = archive.Manifest(tmp_path / "m.sqlite")
     sleeps: list[float] = []

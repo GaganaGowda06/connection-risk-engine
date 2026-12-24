@@ -1,0 +1,23 @@
+[
+ {
+  "run_id": "54439756242c401f95f2a07bf6b0bd3c",
+  "at": "2026-12-24T04:19:00+00:00",
+  "why": "first model served by the site",
+  "check": null
+ },
+ {
+  "run_id": "c9049591ba094f1ba30f0d2bc274cf6b",
+  "at": "2026-12-24T08:30:34+00:00",
+  "why": "beat 54439756242c401f95f2a07bf6b0bd3c on validation days",
+  "check": {
+   "n": 325097,
+   "new_brier": 0.03847,
+   "old_brier": 0.03863,
+   "difference_ci95": [
+    -0.00024,
+    -8e-05
+   ],
+   "new_ece": 0.0051
+  }
+ }
+]

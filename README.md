@@ -27,9 +27,29 @@ All tests run on routes held out of training. Test block: 2026-10-10 to 2026-10-
 
 Test 5 also beats a logistic-regression option on validation (Brier 0.043 against 0.059) and on the out-of-time week at BHM and MAN. At BRI the interval includes zero. A February 2026 winter stress run is reported on its own: adaptive coverage 0.801, worst route 0.797 (`reports/network_model/stage4b/second_scoring_results.json`).
 
+## Final test
+
+Both models the passenger website shows were scored once on 32 days from 2026-10-26 to 2026-12-21 that nothing had been fitted, tuned or checked on. The code, models, pass limits and list of days were frozen first (`reports/final_test/freeze.json`). GOAL tests 2 to 5 passed on all days together, the group named as the headline before the run (`reports/final_test/results.json`, runs c9049591 and 1e197857).
+
+| GOAL test | Result on the 32 days | Key numbers |
+|---|---|---|
+| 2 Accuracy | Met | 7 unseen routes. MAE 2.341 (15 min) and 3.492 (60 min) against persistence 2.418 and 3.757 and historical 4.134 and 4.13; all paired CIs below zero |
+| 3 Ranges | Met | 80% coverage 0.8003, worst route 0.7946 |
+| 4 Late risk | Met | Brier 0.02015 and 0.03712, difference from historical -0.03769 and -0.0205, CIs below zero; ECE 0.0174 and 0.0157 |
+| 5 Connections | Met | Trains or stations never trained on: Brier 0.04547 against 0.10342 for the gap-bucket rule, ECE 0.0066; passes at 19 of 20 stations |
+
+What it does not show:
+
+- 25 of the 57 days in that period are missing or have gaps in the archive on disk and were left out. On 23 of the 32 days only trains running between 05:00 and 21:00 were scored, because a neighbouring day was incomplete.
+- On the 9 complete days alone, test 2 is not met: at 15 minutes the model's lead over persistence (2.28 against 2.312) could be chance, CI -0.13807 to 0.05859.
+- At 15 minutes the gain over persistence is small everywhere, about 0.08 minutes.
+- York is the station that did not pass: 108 predictions, too few to judge.
+- At BHM, MAN and BRI the older connection model is slightly better than the website's, by 0.00086 Brier, CI 0.00054 to 0.00118.
+- Only 5 of the days come after the December timetable change. All four tests passed on them too.
+
 ## How it was evaluated
 
-Routes are split by group. Seven routes (lst-cbg, myb-bmo, bhm-liv, man-shf, glq-abd, bri-cdf, bri-wsm) are never used to train, tune or calibrate. Dates are split in time: train 2025-12-01 to 2026-09-23, validation 2026-09-25 to 2026-10-08, test 2026-10-10 to 2026-10-16. The most recent archive week, 2026-10-17 to 2026-10-23, is kept out of everything and replayed through the service once. February 2026 is scored once and never tuned on. Differences against baselines are paired bootstrap intervals over service dates. Each test block was scored once; the one exception is the second scoring in test 3, recorded in DECISIONS.md.
+Routes are split by group. Seven routes (lst-cbg, myb-bmo, bhm-liv, man-shf, glq-abd, bri-cdf, bri-wsm) are never used to fit or calibrate a model. Their validation days were used to choose between methods, so only the later test days are new in both ways. Two of the seven are less separate than they look: 97.5% of bhm-liv trains and 24% of bri-wsm trains up to 2026-10-09 also ran on a route that was trained on, because a train can serve several routes. The other five share under 5%. Dates are split in time: train 2025-12-01 to 2026-09-23, validation 2026-09-25 to 2026-10-08, test 2026-10-10 to 2026-10-16. The most recent archive week, 2026-10-17 to 2026-10-23, is kept out of everything and replayed through the service once. February 2026 is scored once and never tuned on. Differences against baselines are paired bootstrap intervals over service dates. The test week was read more than once: once each for the Stage 3 model, the Stage 4 ranges and the connection model, then again for the second scoring in test 3 and for the label fix in test 5. Each reading is recorded in DECISIONS.md. The days from 2026-10-26 were locked until the final test above, which can run only once.
 
 ## How it works
 
@@ -42,7 +62,7 @@ History comes from the community Darwin archive. DuckDB builds point-in-time sna
 - On the one real outage in the archive, the stale-data guard scored worse than no guard on raw labels (Brier 0.0861 against 0.0379). Many of those labels are "miss" only because the archive lacks the arrival.
 - P(miss) calibration drifted out of time (ECE up to 0.035) but stayed under 0.05.
 - It does not foresee a late outbound train saving a connection.
-- Only three hubs were tested for connections.
+- Only three hubs were tested for connections on the test week. The passenger website's 20 stations were tested in the final test, where York had too few predictions to judge.
 - Live capture is not proven (test 6b). My laptop capture lost 54% to 80% of messages per day, measured on 17 to 23 October, while the Mac slept, and no always-on host was run.
 
 ## In progress
@@ -63,11 +83,36 @@ curl -s -X POST localhost:8000/connection -H 'content-type: application/json' -d
 docker compose down
 ```
 
-Stop anything already listening on port 8000 first. With Colima, clone under your home folder, because that is the only host path it shares with containers. This starts the Stage 6 network service, the SQLite-backed FastAPI with `/risk`, `/connection`, `/inbound`, `/health` and the freshness guard. If the real replay ledger (`data/interim/serve/state_oot`, built from your own RDM data by the stage scripts) is missing, it serves the committed sample ledger in `data/sample/`: derived scores for one replay hour (2026-10-17 18:00 to 19:00 UTC), about 2.5 MB, no raw Darwin or Train Describer data. Only services scored in that hour answer. `/health` and every response carry the run ids 1e197857 (arrival), c0a08ab4 (calibration) and cd4ac6e9 (P(miss)) and the `stale` flag. There is no new web page for it.
+Stop anything already listening on port 8000 first. With Colima, clone under your home folder, because that is the only host path it shares with containers. This starts the Stage 6 network service, the SQLite-backed FastAPI with `/risk`, `/connection`, `/inbound`, `/health` and the freshness guard. If the real replay ledger (`data/interim/serve/state_oot`, built from your own RDM data by the stage scripts) is missing, it serves the committed sample ledger in `data/sample/`: derived scores for one replay hour (2026-10-17 18:00 to 19:00 UTC), about 2.5 MB, no raw Darwin or Train Describer data. Only services scored in that hour answer. `/health` and every response carry the run ids 1e197857 (arrival), c0a08ab4 (calibration) and cd4ac6e9 (P(miss)) and the `stale` flag. The passenger website is separate, below.
 
 To test the code: `uv sync`, `cp .env.example .env`, `uv run pytest`. Java 17 is needed only for the legacy Spark code and the tests that cover it (`brew install openjdk@17` on a Mac); the network service and its image do not use it.
 
 Rebuilding results needs your own RDM keys and data: `rail-risk evaluate-baselines`, `train-network`, `evaluate-network --run-id RUN`, then the scripts in `scripts/` (for example `stage4_calibrate.py`, `stage4_score_test.py`, `stage5_build.py`, `make_sample_state.py`). PLAN.md and DECISIONS.md record the order and the run ids.
+
+## Passenger website
+
+"Will I make my change?" answers with a chance, an arrival range and the next train if you miss it. It covers changes at 20 stations, starting 4 hours before the second train. To see it from a fresh clone, with made-up trains and no keys or data:
+
+```
+uv sync
+uv run python -m rail_risk.passenger.demo
+```
+
+Then open http://localhost:8020. Every page says that the trains are made up, because real Darwin data may not be put in this repository. The chances come from the real model but mean nothing on invented trains. With your own parsed data the same site replays a recorded day minute by minute (`scripts/build_board.py`, then `python -m rail_risk.passenger.run`). It is not hosted and not live.
+
+Results on the validation days 2026-09-25 to 2026-10-08 (run c9049591, `reports/passenger/model.json`). The model was not fitted or calibrated on these days, but they were used to choose its settings. The final result is the final test above:
+
+| Minutes before the second train | Model error (Brier) | Simple rule | Model at 4 stations it never trained on | Simple rule there |
+|---|---|---|---|---|
+| 15 | 0.0725 | 0.2766 | 0.0616 | 0.2446 |
+| 60 | 0.0278 | 0.0551 | 0.0262 | 0.0538 |
+| 240 | 0.0468 | 0.0540 | 0.0472 | 0.0525 |
+
+- The simple rule goes only by the gap between the trains. The model beats it at all 13 lead times.
+- The first train's 80% range held 0.800 of arrivals, and between 0.780 and 0.815 at each station. Each station's range is sized from its previous seven days. That method was chosen on these same days.
+- At BHM, MAN and BRI it is about level with the older connection model: 0.0225 against 0.0222, a difference that could be chance.
+
+`scripts/passenger_upkeep.py` scores the served model day by day, lists what needs a person, promotes a new model only when it is clearly better than the current one, and goes back one step when asked.
 
 ## C# serving layer
 

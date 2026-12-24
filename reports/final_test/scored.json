@@ -1,0 +1,10 @@
+{
+ "commit": "f568025e4752388b7da594616f4bbddc9ba7a94c",
+ "days": 32,
+ "goals": {
+  "goal_2": true,
+  "goal_3": true,
+  "goal_4": true,
+  "goal_5": true
+ }
+}

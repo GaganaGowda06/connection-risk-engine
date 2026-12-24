@@ -1,0 +1,12 @@
+# The passenger site's change model (P(miss) at any minute). Same feature code, rules and held-out
+# service groups as config/connections.yaml, with more stations and more times before departure.
+# held_hubs are served but never used to fit, tune or calibrate: they test a station it never saw.
+hubs: [BHM, MAN, BRI, LDS, YRK, SHF, CRE, EDB, GLC, PRE, CDF, WVH, DON, PBO, EXD, NOT, RDG, NCL, DBY, LIV]
+held_hubs: [RDG, NCL, DBY, LIV]
+horizons: [-10, 0, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240]
+max_gap_min: 60
+actual_window_h: 12
+thin: {train: 16, validation: 8}  # one pair in this many, by a stable hash; every day is used
+group_mod: 6
+group_hold: 0
+slices: 1

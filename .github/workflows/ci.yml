@@ -9,9 +9,34 @@ permissions:
   contents: read
 
 jobs:
-  lint-test:
+  lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run rail-risk check
+      - name: Every number in the README is in the file it cites
+        run: uv run python scripts/audit_readme_numbers.py
+      - name: Known vulnerabilities in the locked Python packages
+        run: |
+          uv export --locked --all-groups --no-emit-project -q -o requirements.txt
+          uvx pip-audit@2.10.1 -r requirements.txt --disable-pip --require-hashes \
+            $(grep -v '^#' .github/pip-audit-ignore.txt | awk '{print "--ignore-vuln", $1}')
+
+  test:
+    # the Spark tests of the older two-route code take most of the time, so they run apart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [old, rest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -22,10 +47,37 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest
-      - run: uv run rail-risk check
+      - run: |
+          old="api connection_api features live live_eval pmiss scheduled_parse"
+          old=$(printf "tests/test_%s.py " $old)
+          if [ "${{ matrix.part }}" = old ]; then
+            uv run pytest $old
+          else
+            uv run pytest $(printf -- "--ignore=%s " $old)
+          fi
+
+  website:
+    # a fresh clone must be able to show the passenger site, with made-up trains
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Start the demo and ask for a journey
+        run: |
+          uv run python -m rail_risk.passenger.demo > demo.log 2>&1 &
+          for i in $(seq 1 60); do curl -fs localhost:8020/api/status -o status.json && break; sleep 1; done
+          cat demo.log
+          curl -fs 'localhost:8020/api/changes?from=AST&to=EUS' -o changes.json
+          python3 - <<'PY'
+          import json
+          s, c = json.load(open("status.json")), json.load(open("changes.json"))["changes"]
+          assert "made-up" in s["label"], s
+          assert any(x["chance_of_making_it"] is not None for x in c), c
+          PY
 
   secrets:
     runs-on: ubuntu-24.04

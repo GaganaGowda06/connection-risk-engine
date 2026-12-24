@@ -34,7 +34,7 @@ from rail_risk.clean.run import route_specs
 from rail_risk.config import load_routes
 from rail_risk.connections import build as CB
 from rail_risk.connections import data as DD
-from rail_risk.ingest.pport_extract import replay_gate
+from rail_risk.ingest.pport_extract import closed_days, fresh_gate, replay_gate
 from rail_risk.logging import get_logger
 from rail_risk.network_model import adaptive as A
 from rail_risk.network_model import calibrate as C
@@ -110,6 +110,8 @@ class Engine:
         self.source_split = source_split
         if source_split == "oot_week":
             replay_gate()
+        elif source_split == "fresh_test":
+            fresh_gate()
         self.mem_limit_mb = memory_limit_gb * 1000
         self.art = AR.load()
         self.cal = C.Calibrated.load(AR.CAL_DIR / AR.ARRIVAL_RUN)
@@ -155,6 +157,14 @@ class Engine:
                     if self.ssds is not None and f.parent.name not in self.ssds:
                         continue
                     idx.setdefault(label_to_utc(f.name), []).append((t, f))
+            # raw message files carry no split filter of their own, so the engine refuses here
+            days = {date.fromisoformat(f.parent.name[13:]) for v in idx.values() for _, f in v}
+            shut = closed_days(sorted(days), self.source_split)
+            if shut:
+                raise PermissionError(
+                    f"{len(shut)} fresh_test dates ({shut[0]} to {shut[-1]}) are closed to a "
+                    f"{self.source_split} replay"
+                )
             self._index = idx
         return self._index
 

@@ -13,7 +13,7 @@ import pandera.pandas as pa
 import pyarrow as pa_arrow
 import pyarrow.compute as pc
 
-SPLITS = ["train_pool", "winter_test", "oot_week"]
+SPLITS = ["train_pool", "winter_test", "oot_week", "fresh_test"]
 # Darwin train categories that are not trains: bus, bus replacement and ship. They carry public
 # times but never train actuals, so they are not missing data.
 NON_TRAIN_CATS = frozenset({"BR", "BS", "SS"})

@@ -1,0 +1,37 @@
+[
+ {
+  "route": "bhm-liv",
+  "trains": 3628,
+  "share_pct": 97.5
+ },
+ {
+  "route": "bri-cdf",
+  "trains": 4829,
+  "share_pct": 4.2
+ },
+ {
+  "route": "bri-wsm",
+  "trains": 5845,
+  "share_pct": 23.8
+ },
+ {
+  "route": "glq-abd",
+  "trains": 2005,
+  "share_pct": 0.0
+ },
+ {
+  "route": "lst-cbg",
+  "trains": 5176,
+  "share_pct": 0.0
+ },
+ {
+  "route": "man-shf",
+  "trains": 6596,
+  "share_pct": 0.0
+ },
+ {
+  "route": "myb-bmo",
+  "trains": 3808,
+  "share_pct": 0.0
+ }
+]

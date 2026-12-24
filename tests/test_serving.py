@@ -96,3 +96,12 @@ def test_api_validates_input_and_reports_no_data(tmp_path, monkeypatch):
     h = c.get("/health").json()
     assert h["stale"] is True and h["status"] == "degraded" and h["data_as_of"] is None
     assert c.post("/risk", json={"rid": "202610010000001"}).status_code == 404
+
+
+def test_an_impossible_date_is_a_422_not_a_crash(tmp_path, monkeypatch):
+    from rail_risk.serving import app as A
+
+    monkeypatch.setattr(A, "STATE_DIR", tmp_path)
+    c = TestClient(A.app, raise_server_exceptions=False)
+    r = c.get("/services", params={"origin": "BHM", "near": "2026-13-45T99:99"})
+    assert r.status_code == 422 and "not a real date" in r.text
