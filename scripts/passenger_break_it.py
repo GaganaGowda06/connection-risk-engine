@@ -18,17 +18,25 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
 import httpx
+import numpy as np
+import pandas as pd
 
+from rail_risk.connections import baseline as BL
+from rail_risk.connections.data import flag_groups, labelled
+from rail_risk.evaluation import _bin_stats
 from rail_risk.passenger.board import Board
 from rail_risk.passenger.clock import parse_utc
+from rail_risk.passenger.score import Scorer, rows
 
 BOARD = Path("data/interim/passenger/board.sqlite")
 LEDGER = Path("data/interim/serve/state_demo/state.sqlite")
+GUARD = Path("reports/serving/guard_v2.json")
+MODELS = Path("data/interim/passenger/models")
+RUN = json.loads(Path("reports/passenger/model.json").read_text())["run_id"]
 RAW = "data/interim/pport/{}/service_date=2026-10-08/*.parquet"
 PORT, URL = 8021, "http://127.0.0.1:8021"
 FIELDS = ("actual", "est", "plat")
@@ -91,52 +99,117 @@ def day_sanity() -> dict:
     return out
 
 
-def changes_check() -> dict:
-    """Every change offered at three times of day must be possible on paper, and its chance must
-    be the ledger's newest row scored by then."""
-    led = sqlite3.connect(f"file:{LEDGER}?mode=ro", uri=True)
-    n = scored = 0
+INPUTS = ["gap", "slack_min", "horizon_min", "in_through", "out_through", "in_arr_late_s",
+          "in_fc_late_s", "in_last_late_s", "in_last_age_s", "in_cancel_known", "out_dep_late_s",
+          "out_fc_late_s", "out_arr_late_s", "out_arr_actual", "out_last_late_s", "out_last_age_s",
+          "out_cancel_known", "cong_recent_n", "cong_recent_late_min", "cong_cancel_n",
+          "cong_sched_n"]  # fmt: skip
+
+
+def live_model(n: int = 1500) -> dict:
+    """The chance worked out on demand: its inputs against the training code's at the fitted lead
+    times, then its accuracy at random minutes in between, on trains and stations never seen."""
+    b, sc = Board(BOARD), Scorer(next(MODELS.glob(f"{RUN}.joblib")), GUARD)
+    d = pd.read_parquet(
+        "data/interim/passenger/pairs/validation/service_date=2026-10-08/part.parquet"
+    )
+    d = labelled(flag_groups(d, sc.config))
+    tc = pd.read_parquet("data/interim/ref/tiploc_crs.parquet").dropna(subset=["crs"])
+    places = {k: list(g["tiploc"]) for k, g in tc.groupby("crs")}
+
+    def ask(r, now: int):
+        for tpl in places[r.hub]:
+            q = {
+                "in_rid": r.in_rid,
+                "out_rid": r.out_rid,
+                "hub": r.hub,
+                "tpl": tpl,
+                "mct_min": r.mct_min,
+            }
+            x = rows(b, [q], now)
+            if len(x) and x["plan_arr_in"][0] == int(r.plan_arr_in.timestamp()):
+                return x
+        return None
+
     wrong = []
+    for r in d.sample(n, random_state=11).itertuples():
+        x = ask(r, int(r.snap_time.timestamp()))
+        if x is None:
+            wrong.append([r.in_rid, r.out_rid, "not found"])
+            continue
+        for c in INPUTS:
+            u, v = float(getattr(r, c)), float(x[c][0])
+            if not (np.isnan(u) and np.isnan(v)) and not abs(u - v) < 1e-3:
+                wrong.append([r.in_rid, r.out_rid, c, u, v])
+    new = d[d["held_group"] | d["hub"].isin(sc.config["held_hubs"])]
+    new = new.drop_duplicates(["in_rid", "out_rid", "hub"])
+    lead = np.random.default_rng(11).integers(6, 180, len(new))
+    got, miss = [], []
+    for r, h in zip(new.itertuples(), lead, strict=True):
+        if h in sc.config["horizons"]:
+            continue
+        x = ask(r, int(r.plan_dep_out.timestamp()) - int(h) * 60)
+        if x is not None and np.isnan(x["out_dep_late_s"][0]) and np.isnan(x["in_arr_late_s"][0]):
+            got.append(x)
+            miss.append(r.miss)
+    x, y = pd.concat(got, ignore_index=True), np.array(miss)
+    pred, bar = sc.predict(x)["p_model"].to_numpy(), BL.predict(sc.bar, x)
+    brier, ece, _ = _bin_stats(pred, y, 10)
+    return {
+        "inputs_checked": n * len(INPUTS), "inputs_different": len(wrong), "first": wrong[:3],
+        "between_fitted_times_one_day": {
+            "n": len(y), "missed": round(float(y.mean()), 4), "said": round(float(pred.mean()), 4),
+            "brier": round(brier, 4), "simple_rule_brier": round(float(np.mean((bar - y) ** 2)), 4),
+            "ece": round(ece, 4)},
+    }  # fmt: skip
+
+
+def changes_check() -> dict:
+    """Every change offered at three times of day must be possible on paper, and the change page
+    must say the same as the list."""
+    n = scored = advice = 0
+    wrong, took = [], []
     for at in ("07:30", "12:00", "17:10"):
-        p = serve(f"2026-10-08T{at}")
+        p = serve(f"2026-10-08T{at}", "0.001")  # the clock all but stands still
         try:
             with httpx.Client(base_url=URL, timeout=30) as c:
-                for o, d in (
-                    ("AST", "EUS"),
-                    ("CDF", "MAN"),
-                    ("SHF", "EXD"),
-                    ("WVH", "RDG"),
-                    ("LDS", "BTH"),
-                ):
+                for o, d in (("AST", "EUS"), ("CDF", "MAN"), ("SHF", "EXD"), ("WVH", "RDG"),
+                             ("LDS", "BTH"), ("HGT", "NCL"), ("PNZ", "INV"), ("NRW", "GLC")):  # fmt: skip
+                    t0 = time.perf_counter()
                     r = c.get("/api/changes", params={"from": o, "to": d, "limit": 20}).json()
-                    now = datetime.fromisoformat(r["freshness"]["now"]).astimezone(UTC)
+                    took.append(time.perf_counter() - t0)
                     for x in r["changes"]:
                         n += 1
-                        row = led.execute(
-                            "SELECT p_final FROM pair WHERE in_rid=? AND out_rid=? AND hub=? AND snap_time<=? "
-                            "ORDER BY snap_time DESC LIMIT 1",
-                            (
-                                x["inbound_rid"],
-                                x["outbound_rid"],
-                                x["hub"]["crs"],
-                                f"{now:%Y-%m-%d %H:%M:%S}",
-                            ),
-                        ).fetchone()
-                        got = x["chance_of_making_it"]
-                        scored += got is not None
-                        left = x["outbound"]["status"] == "departed"
-                        same = got == round(1 - row[0], 3) if row and not left else got is None
+                        scored += x["chance_of_making_it"] is not None
+                        q = {"inbound": x["inbound_rid"], "outbound": x["outbound_rid"],
+                             "hub": x["hub"]["crs"], "from": o, "to": d}  # fmt: skip
+                        t0 = time.perf_counter()
+                        y = c.get("/api/change", params=q).json()
+                        took.append(time.perf_counter() - t0)
+                        advice += bool(y["if_missed"])
+                        same = y["chance_of_making_it"] == x["chance_of_making_it"]
                         if not (same and x["minutes_needed"] <= x["planned_gap_min"] <= 60):
                             wrong.append([o, d, x["inbound_rid"], x["outbound_rid"]])
         finally:
             p.kill()
             p.wait()
-    return {"offered": n, "with_a_chance": scored, "wrong": len(wrong), "first": wrong[:3]}
+    return {"offered": n, "with_a_chance": scored, "with_a_next_train": advice, "wrong": len(wrong),
+            "first": wrong[:3], "slowest_ms": round(1000 * max(took))}  # fmt: skip
 
 
-def serve(at: str) -> subprocess.Popen:
+def serve(at: str, speed: str = "1") -> subprocess.Popen:
     p = subprocess.Popen(
-        [sys.executable, "-m", "rail_risk.passenger.run", "--at", at, "--port", str(PORT)],
+        [
+            sys.executable,
+            "-m",
+            "rail_risk.passenger.run",
+            "--at",
+            at,
+            "--speed",
+            speed,
+            "--port",
+            str(PORT),
+        ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -198,6 +271,7 @@ def main() -> int:
     res = {
         "raw_parity": raw_parity(),
         "day_sanity_not_a_result": day_sanity(),
+        "live_model": live_model(),
         "changes": changes_check(),
         **load_and_kill(),
     }
@@ -208,6 +282,7 @@ def main() -> int:
     ok = (
         not res["raw_parity"]["different"]
         and not res["changes"]["wrong"]
+        and not res["live_model"]["inputs_different"]
         and res["same_answers_after_kill"]
     )
     return int(not ok or res["load_one_worker_8_users"]["errors"] > 0)

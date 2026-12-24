@@ -1,0 +1,308 @@
+{
+ "run_id": "54439756242c401f95f2a07bf6b0bd3c",
+ "first_day": "2026-09-25",
+ "last_day": "2026-10-08",
+ "n": 398660,
+ "said": 0.916,
+ "happened": 0.921,
+ "bands": [
+  {
+   "from": 0.0,
+   "to": 0.4,
+   "n": 15577,
+   "said": 0.09,
+   "happened": 0.104
+  },
+  {
+   "from": 0.4,
+   "to": 0.7,
+   "n": 15166,
+   "said": 0.579,
+   "happened": 0.629
+  },
+  {
+   "from": 0.7,
+   "to": 0.9,
+   "n": 35361,
+   "said": 0.828,
+   "happened": 0.839
+  },
+  {
+   "from": 0.9,
+   "to": 1.0,
+   "n": 332556,
+   "said": 0.98,
+   "happened": 0.982
+  }
+ ],
+ "leads": [
+  {
+   "minutes": 15,
+   "n": 19368,
+   "said": 0.663,
+   "happened": 0.675,
+   "error": 0.0722,
+   "simple_error": 0.2603
+  },
+  {
+   "minutes": 30,
+   "n": 51302,
+   "said": 0.875,
+   "happened": 0.877,
+   "error": 0.0404,
+   "simple_error": 0.1051
+  },
+  {
+   "minutes": 60,
+   "n": 108472,
+   "said": 0.939,
+   "happened": 0.942,
+   "error": 0.0269,
+   "simple_error": 0.0508
+  },
+  {
+   "minutes": 120,
+   "n": 110037,
+   "said": 0.939,
+   "happened": 0.943,
+   "error": 0.0368,
+   "simple_error": 0.0499
+  },
+  {
+   "minutes": 240,
+   "n": 109481,
+   "said": 0.935,
+   "happened": 0.943,
+   "error": 0.0439,
+   "simple_error": 0.0496
+  }
+ ],
+ "stations": [
+  {
+   "crs": "BHM",
+   "trained_on": true,
+   "n": 67468,
+   "said": 0.899,
+   "happened": 0.908
+  },
+  {
+   "crs": "BRI",
+   "trained_on": true,
+   "n": 5052,
+   "said": 0.884,
+   "happened": 0.875
+  },
+  {
+   "crs": "CDF",
+   "trained_on": true,
+   "n": 16355,
+   "said": 0.935,
+   "happened": 0.933
+  },
+  {
+   "crs": "CRE",
+   "trained_on": true,
+   "n": 16449,
+   "said": 0.909,
+   "happened": 0.922
+  },
+  {
+   "crs": "DBY",
+   "trained_on": false,
+   "n": 16543,
+   "said": 0.927,
+   "happened": 0.921
+  },
+  {
+   "crs": "DON",
+   "trained_on": true,
+   "n": 12929,
+   "said": 0.924,
+   "happened": 0.939
+  },
+  {
+   "crs": "EDB",
+   "trained_on": true,
+   "n": 11095,
+   "said": 0.928,
+   "happened": 0.94
+  },
+  {
+   "crs": "EXD",
+   "trained_on": true,
+   "n": 4482,
+   "said": 0.887,
+   "happened": 0.866
+  },
+  {
+   "crs": "GLC",
+   "trained_on": true,
+   "n": 29846,
+   "said": 0.937,
+   "happened": 0.927
+  },
+  {
+   "crs": "LDS",
+   "trained_on": true,
+   "n": 24935,
+   "said": 0.931,
+   "happened": 0.943
+  },
+  {
+   "crs": "LIV",
+   "trained_on": false,
+   "n": 28135,
+   "said": 0.912,
+   "happened": 0.929
+  },
+  {
+   "crs": "MAN",
+   "trained_on": true,
+   "n": 22294,
+   "said": 0.908,
+   "happened": 0.912
+  },
+  {
+   "crs": "NCL",
+   "trained_on": false,
+   "n": 19762,
+   "said": 0.891,
+   "happened": 0.903
+  },
+  {
+   "crs": "NOT",
+   "trained_on": true,
+   "n": 1355,
+   "said": 0.886,
+   "happened": 0.883
+  },
+  {
+   "crs": "PBO",
+   "trained_on": true,
+   "n": 3489,
+   "said": 0.877,
+   "happened": 0.893
+  },
+  {
+   "crs": "PRE",
+   "trained_on": true,
+   "n": 8119,
+   "said": 0.915,
+   "happened": 0.929
+  },
+  {
+   "crs": "RDG",
+   "trained_on": false,
+   "n": 76735,
+   "said": 0.923,
+   "happened": 0.919
+  },
+  {
+   "crs": "SHF",
+   "trained_on": true,
+   "n": 13186,
+   "said": 0.915,
+   "happened": 0.925
+  },
+  {
+   "crs": "WVH",
+   "trained_on": true,
+   "n": 14308,
+   "said": 0.943,
+   "happened": 0.958
+  },
+  {
+   "crs": "YRK",
+   "trained_on": true,
+   "n": 6123,
+   "said": 0.909,
+   "happened": 0.93
+  }
+ ],
+ "days": [
+  {
+   "day": "2026-09-25",
+   "n": 31742,
+   "said": 0.919,
+   "happened": 0.927
+  },
+  {
+   "day": "2026-09-26",
+   "n": 29115,
+   "said": 0.915,
+   "happened": 0.916
+  },
+  {
+   "day": "2026-09-27",
+   "n": 9927,
+   "said": 0.915,
+   "happened": 0.924
+  },
+  {
+   "day": "2026-09-28",
+   "n": 32556,
+   "said": 0.921,
+   "happened": 0.923
+  },
+  {
+   "day": "2026-09-29",
+   "n": 31947,
+   "said": 0.931,
+   "happened": 0.942
+  },
+  {
+   "day": "2026-09-30",
+   "n": 32134,
+   "said": 0.915,
+   "happened": 0.922
+  },
+  {
+   "day": "2026-10-01",
+   "n": 31881,
+   "said": 0.911,
+   "happened": 0.913
+  },
+  {
+   "day": "2026-10-02",
+   "n": 32154,
+   "said": 0.918,
+   "happened": 0.925
+  },
+  {
+   "day": "2026-10-03",
+   "n": 28827,
+   "said": 0.919,
+   "happened": 0.924
+  },
+  {
+   "day": "2026-10-04",
+   "n": 11181,
+   "said": 0.91,
+   "happened": 0.911
+  },
+  {
+   "day": "2026-10-05",
+   "n": 31771,
+   "said": 0.917,
+   "happened": 0.922
+  },
+  {
+   "day": "2026-10-06",
+   "n": 32360,
+   "said": 0.923,
+   "happened": 0.929
+  },
+  {
+   "day": "2026-10-07",
+   "n": 31623,
+   "said": 0.89,
+   "happened": 0.892
+  },
+  {
+   "day": "2026-10-08",
+   "n": 31442,
+   "said": 0.919,
+   "happened": 0.924
+  }
+ ]
+}

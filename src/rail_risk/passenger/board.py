@@ -19,22 +19,36 @@ from rail_risk.ingest.pport_extract import train_pool_view
 
 STATION_REF = Path("data/interim/ref/tiploc_crs.parquet")
 TABLES = {
-    "trains": "rid TEXT, seen INT, toc TEXT, headcode TEXT, deleted INT, cancel_reason INT",
-    "calls": "rid TEXT, seen INT, seq INT, crs TEXT, tpl TEXT, arr INT, dep INT, cancelled INT",
+    # seen is exact: Darwin can send two versions of a train in the same second
+    "trains": "rid TEXT, seen REAL, toc TEXT, headcode TEXT, deleted INT, cancel_reason INT",
+    "calls": "rid TEXT, seen REAL, seq INT, crs TEXT, tpl TEXT, arr INT, dep INT, cancelled INT",
+    # each planned stop once, from the first timetable version that had it: what searches read
+    "visits": "rid TEXT, crs TEXT, arr INT, dep INT, seen REAL",
     "events": (
         "rid TEXT, tpl TEXT, arr INT, dep INT, event TEXT, t INT, est INT, actual INT, "
         "delayed INT, plat TEXT, removed INT"
     ),
     "stations": "crs TEXT PRIMARY KEY, name TEXT",
     "minutes": "m INTEGER PRIMARY KEY",
+    # what the change model reads, with exact message times (score.py)
+    "firsts": "rid TEXT, tpl TEXT, arr INT, dep INT, seen REAL, toc TEXT, day INT",
+    "reports": "rid TEXT, t REAL, actual REAL, tpl TEXT, event TEXT, late REAL",
+    "arrivals": "tpl TEXT, day INT, t REAL, actual REAL, late REAL",
+    "cancels": "tpl TEXT, day INT, t REAL",
     "meta": "k TEXT PRIMARY KEY, v TEXT",
 }
 INDEXES = (
-    "CREATE INDEX ix_calls_dep ON calls (crs, dep)",
-    "CREATE INDEX ix_calls_arr ON calls (crs, arr)",
+    "CREATE INDEX ix_visits_dep ON visits (crs, dep, rid, seen)",
+    "CREATE INDEX ix_visits_arr ON visits (crs, arr, rid, seen)",
+    "CREATE INDEX ix_visits_rid ON visits (rid, crs)",
     "CREATE INDEX ix_calls_rid ON calls (rid, seen)",
     "CREATE INDEX ix_trains_rid ON trains (rid, seen)",
     "CREATE INDEX ix_events_rid ON events (rid, t)",
+    "CREATE INDEX ix_firsts_rid ON firsts (rid)",
+    "CREATE INDEX ix_firsts_tpl ON firsts (tpl, day)",
+    "CREATE INDEX ix_reports ON reports (rid, actual, t)",
+    "CREATE INDEX ix_arrivals ON arrivals (tpl, day, actual)",
+    "CREATE INDEX ix_cancels ON cancels (tpl, day, t)",
 )
 SCHEDULE_COLS = [
     "rid", "toc", "train_id", "train_cat", "is_passenger", "is_active", "deleted",
@@ -43,8 +57,14 @@ SCHEDULE_COLS = [
 POINT_COLS = ["rid", "seq", "tpl", "pt_arr", "pt_dep", "cancelled", "message_time"]
 UPDATE_COLS = [
     "rid", "tpl", "event", "pt_arr", "pt_dep", "est", "actual", "delayed", "plat",
-    "plat_suppressed", "suppressed", "actual_removed", "message_time",
+    "plat_suppressed", "suppressed", "actual_removed", "message_time", "wt_arr", "wt_dep",
+    "wt_pass",
 ]  # fmt: skip
+LATE = """
+  SELECT rid, tpl, event, epoch(message_time) AS t, epoch(actual) AS act,
+         epoch(actual) - epoch(CASE event WHEN 'arr' THEN coalesce(pt_arr, wt_arr)
+           WHEN 'dep' THEN coalesce(pt_dep, wt_dep) ELSE wt_pass END) AS late
+  FROM u WHERE actual IS NOT NULL AND abs(late) <= 43200"""
 NOT_TRAINS = "('BR', 'BS', 'SS')"  # replacement buses and ships
 
 
@@ -90,10 +110,10 @@ def build(
             out.execute(f"CREATE TABLE {name} ({cols})")
         n = {
             "trains": _copy(con, out, "trains", """
-                SELECT rid, ceil(epoch(message_time))::BIGINT, toc, train_id, deleted::INT, cancel_reason
+                SELECT rid, epoch(message_time), toc, train_id, deleted::INT, cancel_reason
                 FROM s SEMI JOIN keep USING (rid)"""),
             "calls": _copy(con, out, "calls", """
-                SELECT p.rid, ceil(epoch(p.message_time))::BIGINT, p.seq, st.crs, p.tpl,
+                SELECT p.rid, epoch(p.message_time), p.seq, st.crs, p.tpl,
                        epoch(p.pt_arr)::BIGINT, epoch(p.pt_dep)::BIGINT, p.cancelled::INT
                 FROM p SEMI JOIN keep USING (rid) LEFT JOIN st ON st.tpl = p.tpl
                 WHERE p.pt_arr IS NOT NULL OR p.pt_dep IS NOT NULL"""),
@@ -120,7 +140,28 @@ def build(
                 GROUP BY crs"""),
             "minutes": _copy(con, out, "minutes", """
                 SELECT DISTINCT ceil(epoch(message_time) / 60)::BIGINT FROM u"""),
+            # the same rules as connections/build.py; passenger_break_it.py compares the two
+            "firsts": _copy(con, out, "firsts", f"""
+                WITH f AS (SELECT rid, toc, message_time AS m FROM s
+                  WHERE coalesce(is_passenger, false) AND coalesce(train_cat, '') NOT IN {NOT_TRAINS}
+                  QUALIFY row_number() OVER (PARTITION BY rid ORDER BY message_time) = 1)
+                SELECT p.rid, p.tpl, epoch(p.pt_arr)::BIGINT, epoch(p.pt_dep)::BIGINT, epoch(f.m),
+                       f.toc, p.rid[:8]::INT
+                FROM p JOIN f ON f.rid = p.rid AND f.m = p.message_time
+                WHERE p.pt_arr IS NOT NULL OR p.pt_dep IS NOT NULL"""),
+            "reports": _copy(con, out, "reports", f"""
+                SELECT rid, t, act, tpl, event, late FROM ({LATE}) SEMI JOIN keep USING (rid)"""),
+            "arrivals": _copy(con, out, "arrivals", f"""
+                SELECT tpl, rid[:8]::INT, min(t), arg_min(act, t), arg_min(late, t) FROM ({LATE})
+                WHERE event = 'arr' AND tpl IN (SELECT tpl FROM st) GROUP BY rid, tpl"""),
+            "cancels": _copy(con, out, "cancels", """
+                SELECT tpl, rid[:8]::INT, min(epoch(message_time)) FROM p
+                WHERE cancelled AND tpl IN (SELECT tpl FROM st) GROUP BY rid, tpl"""),
         }  # fmt: skip
+        n["visits"] = out.execute(
+            "INSERT INTO visits SELECT rid, crs, arr, dep, min(seen) FROM calls "
+            "WHERE crs IS NOT NULL GROUP BY rid, crs, arr, dep"
+        ).rowcount
         meta = {"days": [str(d) for d in days], "rows": n}
         out.execute("INSERT INTO meta VALUES ('board', ?)", (json.dumps(meta),))
         for sql in INDEXES:
@@ -165,6 +206,26 @@ class Board:
         r = self.con.execute("SELECT max(m) FROM minutes WHERE m <= ?", (now // 60,)).fetchone()
         return None if r[0] is None else r[0] * 60
 
+    def silence(self, now: int, windows: tuple[int, ...]) -> dict:
+        """Minutes since the last message, and the longest silence inside each window, counting the
+        one still running. The board starts with the first day, so a window reaching back before
+        its first message only counts from there."""
+        m, widest = now // 60, max(windows)
+        r = self.con.execute(
+            "SELECT m FROM minutes WHERE m <= ? AND m >= coalesce((SELECT max(m) FROM minutes "
+            "WHERE m <= ?), 0) ORDER BY m",
+            (m, m - widest),
+        )
+        seen = [x[0] for x in r]
+        if not seen:
+            return {"age": 1e6, **dict.fromkeys(windows, float(widest))}
+        out = {"age": float(m - seen[-1])}
+        for w in windows:
+            k = next((i for i, x in enumerate(seen) if x >= m - w), len(seen))
+            part = [*seen[max(k - 1, 0) :], m]
+            out[w] = float(max((b - a for a, b in zip(part, part[1:], strict=False)), default=0))
+        return out
+
     def train(self, rid: str, now: int) -> dict | None:
         """The newest schedule version known at `now`, with the newest event at every stop."""
         t = self._all(
@@ -192,14 +253,21 @@ class Board:
                 c[f"{ev}_plat"] = e.get("plat")
         return {**t[0], "calls": calls} if calls else None
 
-    def candidates(self, crs: str, by: str, lo: int, hi: int, now: int) -> list[str]:
-        """Trains planned at the station in the window in any version known at `now`."""
+    def candidates(
+        self, crs: str, by: str, lo: int, hi: int, now: int, dest: str | None = None
+    ) -> list[str]:
+        """Trains planned at the station in the window in any version known at `now`, and with
+        `dest` only those that also call there."""
         col = "dep" if by == "dep" else "arr"
-        rows = self.con.execute(
-            f"SELECT DISTINCT rid, {col} FROM calls WHERE crs = ? AND {col} BETWEEN ? AND ? "
-            f"AND seen <= ? ORDER BY {col}, rid",
-            (crs, lo, hi, now),
+        sql = (
+            f"SELECT rid, {col} FROM visits c WHERE crs = ? AND {col} BETWEEN ? AND ? "
+            "AND seen <= ? "
         )
+        args: tuple = (crs, lo, hi, now)
+        if dest:
+            sql += "AND EXISTS (SELECT 1 FROM visits d WHERE d.rid = c.rid AND d.crs = ?) "
+            args += (dest,)
+        rows = self.con.execute(sql + f"ORDER BY {col}, rid", args)
         return list(dict.fromkeys(r[0] for r in rows))
 
     def close(self) -> None:

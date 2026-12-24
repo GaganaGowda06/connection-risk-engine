@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """The passenger API: what the website calls.
 
 It joins the train board (every station, minute by minute) with the frozen models' ledger. Both
@@ -10,10 +11,10 @@ import json
 import os
 import sqlite3
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import Path as UrlPath
@@ -23,6 +24,7 @@ from rail_risk.config import load_routes
 from rail_risk.ingest.mct import load_mct_table, mct_lookup
 from rail_risk.passenger.board import Board
 from rail_risk.passenger.clock import LONDON, Clock
+from rail_risk.passenger.score import Scorer
 from rail_risk.serving import artifacts as AR
 from rail_risk.serving import provenance as PV
 from rail_risk.serving.guard import Guard
@@ -32,9 +34,13 @@ LEDGER = Path(os.environ.get("RAIL_LEDGER", "data/interim/serve/state_demo/state
 GUARD = Path(os.environ.get("RAIL_GUARD", "reports/serving/guard_v2.json"))
 CRS = r"^[A-Za-z]{3}$"
 RID = r"^\d{15}$"
-HUBS = ("BHM", "MAN", "BRI")
+MODEL_CARD = Path("reports/passenger/model.json")
+MODELS = Path(os.environ.get("RAIL_CHANGE_MODELS", "data/interim/passenger/models"))
+SCORECARD = Path("reports/passenger/scorecard.json")
 FIRST_HORIZON_MIN = 60
-MAX_GAP_MIN = 60  # the longest change the model was trained on
+LATER_S = 2 * 3600  # how far past the second train to look for the next ones
+MAX_LATER, MAX_SOONER = 3, 4
+SAFER_BY = 0.1  # suggest an earlier first train when it adds at least this much
 STATIC = Path(__file__).parent / "static"
 OPERATORS = {
     "AW": "Transport for Wales", "CC": "c2c", "CH": "Chiltern Railways", "CS": "Caledonian Sleeper",
@@ -79,6 +85,15 @@ def flag_minutes() -> float:
 def modelled_routes() -> frozenset[tuple[str, str]]:
     routes = load_routes("config/routes.yaml").routes
     return frozenset((r.origin, r.destination) for r in routes if not r.legacy)
+
+
+@lru_cache(maxsize=1)
+def scorer() -> Scorer:
+    """The change model named in the committed model card, and no other."""
+    run = json.loads(MODEL_CARD.read_text())["run_id"] if MODEL_CARD.exists() else None
+    if run is None or not (MODELS / f"{run}.joblib").exists():
+        raise HTTPException(503, "The change model is not here.")
+    return Scorer(MODELS / f"{run}.joblib", GUARD)
 
 
 @lru_cache(maxsize=1)
@@ -283,8 +298,8 @@ def status() -> dict:
     return {
         **out,
         "board_days": json.loads(row[0])["days"],
-        "model_runs": {"arrival": AR.ARRIVAL_RUN, "connection": AR.PMISS_RUN},
-        "connection_hubs": list(HUBS),
+        "model_runs": {"arrival": AR.ARRIVAL_RUN, "connection": scorer().run_id},
+        "connection_hubs": [{"crs": h, "name": board().station_name(h)} for h in scorer().hubs],
     }
 
 
@@ -379,61 +394,108 @@ def best(call: dict, ev: str) -> int:
     return next(v for v in (call[f"{ev}_actual"], call[f"{ev}_est"], call[ev]) if v is not None)
 
 
-def judge(a: dict, z: dict, ca: dict, cz: dict, hub: str, now: int) -> dict:
-    """The chance as last scored by now, or why there is none. The model's meaning of making it:
-    the first train's arrival plus the official minimum change time is no later than the second
-    train's departure, given that the second train runs."""
-    row = (
-        ledger()
-        .execute(
-            "SELECT * FROM pair WHERE in_rid = ? AND out_rid = ? AND hub = ? AND snap_time <= ? "
-            "ORDER BY snap_time DESC LIMIT 1",
-            (a["rid"], z["rid"], hub, ledger_text(now)),
-        )
-        .fetchone()
-    )
-    need = row["mct_min"] if row else minutes_needed(hub, a["toc"], z["toc"])
-    planned = round((cz["dep"] - ca["arr"]) / 60)
-    first = cz["dep"] - FIRST_HORIZON_MIN * 60
-    chance, why = None, None
-    if ca["cancelled"]:
-        why = "The first train no longer stops here."
-    elif cz["cancelled"]:
-        why = "The second train is cancelled here."
-    elif cz["dep_actual"] is not None:
-        why = "The second train has left."
-    elif need is None or not need <= planned <= MAX_GAP_MIN:
-        why = "This change is outside what the model covers."
-    elif row is None and now < first:
-        why = "The chance appears 60 minutes before the second train."
-    elif row is None:
-        why = "This change was not scored."
-    else:
-        chance = round(1 - row["p_final"], 3)
-    running = not ca["cancelled"] and not cz["cancelled"]
-    return {
-        "hub": {"crs": hub, "name": board().station_name(hub)},
-        "chance_of_making_it": chance,
-        "why_none": why,
-        "first_score_at": iso(first) if chance is None and row is None and now < first else None,
-        "scored_at": iso(ledger_epoch(row["snap_time"])) if row else None,
-        "minutes_needed": need,
-        "planned_gap_min": planned,
-        "expected_gap_min": round((best(cz, "dep") - best(ca, "arr")) / 60) if running else None,
-        "uncertain": bool(row["stale"]) if row else None,
-        "inbound": stop_state(ca, "arr"),
-        "outbound": stop_state(cz, "dep"),
-    }
+@dataclass
+class Change:
+    """A first train, a second train and the stops where they meet."""
+
+    a: dict
+    ca: dict
+    z: dict
+    cz: dict
+    hub: str
+    start: dict | None = None
+    finish: dict | None = None
+
+    @property
+    def need(self) -> float | None:
+        return minutes_needed(self.hub, self.a["toc"], self.z["toc"])
+
+    @property
+    def gap(self) -> float:
+        return (self.cz["dep"] - self.ca["arr"]) / 60
+
+    def fits(self) -> bool:
+        """Possible on paper and inside what the model was trained on."""
+        same = self.ca["tpl"] == self.cz["tpl"] and self.a["rid"] != self.z["rid"]
+        return same and self.need is not None and self.need <= self.gap <= scorer().max_gap
+
+
+def judge(changes: list[Change], now: int) -> list[dict]:
+    """The chance for each change as things stand, or why there is none. The model's meaning of
+    making it: the first train's arrival plus the official minimum change time is no later than
+    the second train's departure, given that the second train runs."""
+    at = now - now % CACHE_S  # the minute the trains themselves are read at
+    ask = [
+        {"in_rid": c.a["rid"], "out_rid": c.z["rid"], "hub": c.hub, "tpl": c.ca["tpl"], "mct_min": c.need}
+        for c in changes
+        if c.fits()
+    ]  # fmt: skip
+    got = iter(scorer().score(board(), ask, at) if ask else [])
+    out = []
+    for c in changes:
+        s = next(got) if c.fits() else None
+        lead = scorer().max_lead * 60
+        first = c.cz["dep"] - lead
+        chance, why = None, None
+        if c.ca["cancelled"]:
+            why = "The first train no longer stops here."
+        elif c.cz["cancelled"]:
+            why = "The second train is cancelled here."
+        elif c.cz["dep_actual"] is not None:
+            why = "The second train has left."
+        elif c.ca["tpl"] != c.cz["tpl"]:
+            why = "These trains use separate parts of the station, which the model doesn't cover."
+        elif not c.fits():
+            why = "This change is outside what the model covers."
+        elif at < first:
+            why = f"The chance appears {lead // 3600} hours before the second train."
+        elif s is None:
+            why = "There isn't enough data to work this out."
+        else:
+            chance = round(1 - s["p_miss"], 3)
+        off = c.ca["cancelled"] or c.cz["cancelled"]
+        live = chance is not None
+        out.append({
+            "hub": {"crs": c.hub, "name": board().station_name(c.hub)},
+            "chance_of_making_it": chance,
+            "why_none": why,
+            "first_score_at": iso(first) if not live and c.fits() and at < first else None,
+            "scored_at": iso(at) if live else None,
+            "minutes_needed": c.need,
+            "planned_gap_min": round(c.gap),
+            "expected_gap_min": None if off else round((best(c.cz, "dep") - best(c.ca, "arr")) / 60),
+            "uncertain": s["stale"] if live else None,
+            "inbound": stop_state(c.ca, "arr"),
+            "outbound": stop_state(c.cz, "dep"),
+            "arrival_range": [iso(round(v)) for v in s["arrival"]] if live and not s["arrived"] else None,
+        })  # fmt: skip
+    return out
+
+
+def trains_between(o: str, d: str, lo: int, hi: int, now: int) -> list[tuple[dict, dict, dict]]:
+    """Direct trains with their stop at `o` in the window and the later stop at `d`."""
+    out = []
+    for rid in board().candidates(o, "dep", lo, hi, now, dest=d):
+        t = known_train(rid, now)
+        x = leg_of(t, o, d, lo, hi) if t else None
+        if x:
+            out.append((t, *x))
+    return out
 
 
 @app.get("/api/change")
 def change(
     inbound: str = Query(pattern=RID),
     outbound: str = Query(pattern=RID),
-    hub: Literal["BHM", "MAN", "BRI"] = Query(),
+    hub: str = Query(pattern=CRS),
+    origin: str | None = Query(None, alias="from", pattern=CRS),
+    dest: str | None = Query(None, alias="to", pattern=CRS),
 ) -> dict:
-    """Will I make my change? The chance as last scored by now, with both trains' state."""
-    now, b = clock().now(), board()
+    """Will I make my change? With both ends of the journey it also says what to do if not: the
+    trains after this one, and an earlier first train that makes the change safer."""
+    now, b, hub = clock().now(), board(), hub.upper()
+    if hub not in scorer().hubs:
+        raise HTTPException(422, "Changes at that station aren't covered yet.")
     a, z = known_train(inbound, now), known_train(outbound, now)
     if a is None or z is None:
         raise HTTPException(404, "One of the trains is not known at this time.")
@@ -441,12 +503,54 @@ def change(
     cz = next((c for c in z["calls"] if c["crs"] == hub and c["dep"] is not None), None)
     if ca is None or cz is None:
         raise HTTPException(422, f"Both trains must call at {b.station_name(hub)}.")
-    out = judge(a, z, ca, cz, hub, now)
-    near = [p for p in predictions(a, now)["items"] if p["destination"] == hub]
+    this = Change(a, ca, z, cz, hub)
+    later, sooner = [], []
+    if dest:
+        _, d = stations_asked(hub, dest)
+        lo = cz["dep"] + 1
+        for t, x, y in trains_between(hub, d, lo, lo + LATER_S, now):
+            if t["rid"] not in (inbound, outbound) and not (x["cancelled"] or y["cancelled"]):
+                later.append(Change(a, ca, t, x, hub, finish=y))
+        later = sorted(later, key=lambda c: (c.finish["arr"], c.cz["dep"]))[:MAX_LATER]
+        later.sort(key=lambda c: c.cz["dep"])
+    if origin and not ca["arr_actual"]:
+        o, _ = stations_asked(origin, hub)
+        own = next((c for c in a["calls"] if c["crs"] == o and c["dep"] is not None), None)
+        if own and own["dep"] > now:
+            for t, x, y in trains_between(o, hub, now, own["dep"] - 1, now):
+                c = Change(t, y, z, cz, hub, start=x)
+                if y["arr"] < ca["arr"] and c.fits() and not (x["cancelled"] or y["cancelled"]):
+                    sooner.append(c)
+            sooner = sooner[-MAX_SOONER:]
+    got = judge([this, *later, *sooner], now)
+    out, after, before = got[0], got[1 : 1 + len(later)], got[1 + len(later) :]
+    p = out["chance_of_making_it"]
+    safer = [
+        (c, g) for c, g in zip(sooner, before, strict=True)
+        if p is not None and (g["chance_of_making_it"] or 0) >= p + SAFER_BY
+    ]  # fmt: skip
     return {
         **out,
-        "inbound_train": {**public_train(a), "arrival_forecast": near[0] if near else None},
+        "inbound_train": public_train(a),
         "outbound_train": public_train(z),
+        "if_missed": [
+            {
+                "rid": c.z["rid"],
+                "operator": operator(c.z["toc"]),
+                "departure": g["outbound"],
+                "arrival": stop_state(c.finish, "arr"),
+                "chance_of_making_it": g["chance_of_making_it"],
+                "expected_gap_min": g["expected_gap_min"],
+            }
+            for c, g in zip(later, after, strict=True)
+        ],
+        "safer_start": {
+            "inbound_rid": safer[-1][0].a["rid"],
+            "departure": stop_state(safer[-1][0].start, "dep"),
+            "chance_of_making_it": safer[-1][1]["chance_of_making_it"],
+        }
+        if safer
+        else None,
         "freshness": freshness(now),
     }
 
@@ -459,9 +563,9 @@ def changes(
     window_min: int = Query(120, ge=10, le=240),
     limit: int = Query(8, ge=1, le=20),
 ) -> dict:
-    """Journeys with one change at a covered station. Each first train is paired with the onward
-    train that arrives soonest and leaves enough time to change on paper. A journey that a direct
-    train beats at both ends is left out."""
+    """Journeys with one change at a covered station. Each first train is paired, at each station,
+    with the onward train that arrives soonest and leaves enough time to change on paper. Journeys
+    that a direct train or a better change beats at every point are left out."""
     now, b = clock().now(), board()
     o, d = stations_asked(origin, dest)
     lo = uk_time(at) if at else now
@@ -470,59 +574,75 @@ def changes(
     direct = [x for t in firsts if (x := leg_of(t, o, d, lo, hi)) and not x[1]["cancelled"]]
     direct = [(x["dep"], y["arr"]) for x, y in direct if not x["cancelled"]]
     firsts = [t for t in firsts if leg_of(t, o, d, lo, hi) is None]
-    found, hidden = [], 0
-    for hub in HUBS:
+    found, hidden = [], set()
+    for hub in scorer().hubs:
         if hub in (o, d):
             continue
         legs = [(t, *x) for t in firsts if (x := leg_of(t, o, hub, lo, hi))]
         if not legs:
             continue
         first, last = min(x[2]["arr"] for x in legs), max(x[2]["arr"] for x in legs)
-        end = last + MAX_GAP_MIN * 60
-        onward = []
-        for r in b.candidates(hub, "dep", first, end, now):
-            t = known_train(r, now)
-            x = leg_of(t, hub, d, first, end) if t else None
-            if x and not passes(t, o, x):
-                onward.append((t, *x))
+        end = last + scorer().max_gap * 60
+        onward = [x for x in trains_between(hub, d, first, end, now) if not passes(x[0], o, x[1:])]
         for t, start, ca in legs:
             if start["cancelled"] or ca["cancelled"]:
-                hidden += 1
+                hidden.add(t["rid"])
                 continue
-            fits = []
-            for z, cz, finish in onward:
-                need = minutes_needed(hub, t["toc"], z["toc"])
-                gap = (cz["dep"] - ca["arr"]) / 60
-                if z["rid"] == t["rid"] or need is None or not need <= gap <= MAX_GAP_MIN:
-                    continue
-                if cz["cancelled"] or finish["cancelled"]:
-                    continue
-                fits.append((finish["arr"], cz["dep"], z["rid"], z, cz, finish))
+            fits = [
+                c for z, cz, finish in onward
+                if not (cz["cancelled"] or finish["cancelled"])
+                and (c := Change(t, ca, z, cz, hub, start, finish)).fits()
+            ]  # fmt: skip
             if fits:
-                _, _, _, z, cz, finish = min(fits, key=lambda f: f[:3])
-                if not any(q >= start["dep"] and w <= finish["arr"] for q, w in direct):
-                    found.append((start, t, ca, hub, z, cz, finish))
-    found.sort(key=lambda f: (f[6]["arr"], -f[0]["dep"]))
+                c = min(fits, key=lambda c: (c.finish["arr"], c.cz["dep"], c.z["rid"]))
+                if not any(q >= start["dep"] and w <= c.finish["arr"] for q, w in direct):
+                    found.append(c)
+    both = list(zip(found, judge(found, now), strict=True))
+
+    def beaten(i: int) -> bool:
+        c, g = both[i]
+        for j, (c2, g2) in enumerate(both):
+            p, p2 = g["chance_of_making_it"], g2["chance_of_making_it"]
+            k, k2 = (p, p2) if None not in (p, p2) else (c.gap - c.need, c2.gap - c2.need)
+            mine = (c.start["dep"], -c.finish["arr"], k, -i)
+            other = (c2.start["dep"], -c2.finish["arr"], k2, -j)
+            if j != i and all(y >= x for x, y in zip(mine[:3], other[:3], strict=True)):
+                if other > mine or mine[:3] != other[:3]:
+                    return True
+        return False
+
+    both = [x for i, x in enumerate(both) if not beaten(i)]
+    both.sort(key=lambda x: (x[0].finish["arr"], -x[0].start["dep"]))
     return {
         "from": {"crs": o, "name": b.station_name(o)},
         "to": {"crs": d, "name": b.station_name(d)},
         "searched_from": iso(lo),
-        "hubs": [{"crs": h, "name": b.station_name(h)} for h in HUBS],
-        "cancelled_first_trains": hidden,
+        "cancelled_first_trains": len(hidden),
         "changes": [
             {
-                **judge(t, z, ca, cz, hub, now),
-                "inbound_rid": t["rid"],
-                "outbound_rid": z["rid"],
-                "inbound_operator": operator(t["toc"]),
-                "outbound_operator": operator(z["toc"]),
-                "start": stop_state(start, "dep"),
-                "finish": stop_state(finish, "arr"),
+                **g,
+                "inbound_rid": c.a["rid"],
+                "outbound_rid": c.z["rid"],
+                "inbound_operator": operator(c.a["toc"]),
+                "outbound_operator": operator(c.z["toc"]),
+                "start": stop_state(c.start, "dep"),
+                "finish": stop_state(c.finish, "arr"),
             }
-            for start, t, ca, hub, z, cz, finish in found[:limit]
+            for c, g in both[:limit]
         ],
         "freshness": freshness(now),
     }
+
+
+@app.get("/api/scorecard")
+def scorecard() -> dict:
+    """How the stated chances turned out, from the run that is being served."""
+    if not SCORECARD.exists():
+        raise HTTPException(503, "The scorecard has not been built.")
+    card = json.loads(SCORECARD.read_text())
+    if card["run_id"] != scorer().run_id:
+        raise HTTPException(503, "The scorecard belongs to another version of the model.")
+    return card
 
 
 # last, so that it never hides an /api path

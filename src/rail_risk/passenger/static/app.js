@@ -216,14 +216,17 @@ function home() {
   document.title = "Will I make my change?";
   main.replaceChildren(
     h("h1", {}, "Will I make my change?"),
-    h("p", { class: "soft" }, "Enter your journey to see each train and your chance of catching the next one. Chances cover changes at Birmingham New Street, Manchester Piccadilly and Bristol Temple Meads."),
+    h("p", { class: "soft" }, "Enter your journey to see each train and your chance of catching the next one. Chances start 4 hours ahead and update as trains run."),
     searchForm(),
-    h("p", { class: "small" }, "Try ", h("a", { href: "#/search?from=AST&to=EUS" }, "Aston to London Euston"), " or ", h("a", { href: "#/search?from=CDF&to=MAN" }, "Cardiff Central to Manchester Piccadilly"), "."));
-  get("status").catch((e) => { alertBar.hidden = false; alertBar.textContent = e.message; });
+    h("p", { class: "small" }, "Try ", h("a", { href: "#/search?from=AST&to=EUS" }, "Aston to London Euston"), " or ", h("a", { href: "#/search?from=HGT&to=NCL" }, "Harrogate to Newcastle"), "."), h("p", { class: "small soft", id: "where" }));
+  get("status").then((s) => {
+    const at = document.getElementById("where");
+    if (at) at.textContent = `Covers changes at ${s.connection_hubs.length} stations: ${s.connection_hubs.map((x) => x.name).sort().join(", ")}.`;
+  }).catch((e) => { alertBar.hidden = false; alertBar.textContent = e.message; });
 }
 
-function changeRow(c) {
-  return h("li", {}, h("a", { class: "row", href: `#/change?${new URLSearchParams({ inbound: c.inbound_rid, outbound: c.outbound_rid, hub: c.hub.crs })}` },
+function changeRow(c, from, to) {
+  return h("li", {}, h("a", { class: "row", href: `#/change?${new URLSearchParams({ inbound: c.inbound_rid, outbound: c.outbound_rid, hub: c.hub.crs, from, to })}` },
     h("span", {},
       h("span", { class: "times" }, timeOf(c.start), " to ", timeOf(c.finish)), h("br"),
       h("span", { class: "small" }, `Change at ${c.hub.name}`), h("br"),
@@ -253,8 +256,8 @@ async function search(q) {
     const direct = [h("h2", {}, "Direct trains"),
       d.trains.length ? h("ul", { class: "rows" }, d.trains.map(trainRow)) : h("p", { class: "soft" }, "No direct trains in the next two hours of departures.")];
     const change = [h("h2", {}, "With one change"),
-      c.changes.length ? h("ul", { class: "rows" }, c.changes.map(changeRow))
-        : h("p", { class: "soft" }, `No useful change at ${c.hubs.map((x) => x.name).join(", ")}. Changes at other stations aren't covered yet.`),
+      c.changes.length ? h("ul", { class: "rows" }, c.changes.map((x) => changeRow(x, d.from.crs, d.to.crs)))
+        : h("p", { class: "soft" }, "No journey found with one change at a station we cover."),
       c.cancelled_first_trains > 0 && h("p", { class: "small soft" }, "Journeys that start with a cancelled train are left out.")];
     return [h("h1", {}, `${d.from.name} to ${d.to.name}`), h("p", { class: "soft" }, when), { keep: form },
       ...(d.trains.length ? [direct, change] : [change, direct])];
@@ -280,7 +283,7 @@ function forecastCard(f, name, planned) {
     h("ul", { class: "key" },
       h("li", {}, `Between ${hm(f.range80[0])} and ${hm(f.range80[1])}, 8 times in 10`),
       h("li", {}, `Timetable: ${hm(planned)}`),
-      h("li", {}, `${percent(f.p_15_late)} chance of being 15 minutes late or more`)),
+      f.p_15_late !== undefined && h("li", {}, `${percent(f.p_15_late)} chance of being 15 minutes late or more`)),
     h("p", { class: "small soft" }, `Worked out at ${hm(f.scored_at)}.`, f.uncertain && " Train data was patchy then, so trust this less."));
 }
 
@@ -314,8 +317,23 @@ function sentence(c) {
   return `This is the chance of having ${need} before the second train leaves. You may be quicker or slower than that.`;
 }
 
+const changeLink = (ask, over) => `#/change?${new URLSearchParams(Object.entries({ ...ask, ...over }).filter(([, v]) => v))}`;
+
+function advice(c, ask) {
+  const s = c.safer_start;
+  const next = c.if_missed;
+  if (!s && !next.length) return ask.to ? h("section", { class: "card" }, h("h3", {}, "If you miss it"), h("p", {}, "No later direct train leaves in the 2 hours after this one. Ask station staff about other routes.")) : null;
+  return h("section", { class: "card" },
+    s && [h("h3", {}, "A safer start"), h("p", {}, "Take the ", h("a", { href: changeLink(ask, { inbound: s.inbound_rid }) }, `${hm(best(s.departure))} instead`), ` and your chance of making this change is ${percent(s.chance_of_making_it)}.`)],
+    next.length > 0 && [h("h3", {}, c.outbound.status === "departed" || c.outbound.status === "cancelled" ? "Next trains" : "If you miss it"),
+      h("ul", { class: "nexts" }, next.map((n) => h("li", {},
+        h("a", { href: changeLink(ask, { outbound: n.rid }) }, h("b", {}, timeOf(n.departure)), " arriving ", timeOf(n.arrival)),
+        h("span", { class: "small soft" }, n.operator, platform(n.departure) && `, ${platform(n.departure).toLowerCase()}`),
+        h("span", { class: "small" }, n.chance_of_making_it === null ? `${n.expected_gap_min} min to change` : `${percent(n.chance_of_making_it)} to make it`))))]);
+}
+
 async function change(q) {
-  const ask = { inbound: q.get("inbound"), outbound: q.get("outbound"), hub: q.get("hub") };
+  const ask = Object.fromEntries(["inbound", "outbound", "hub", "from", "to"].map((k) => [k, q.get(k)]));
   await live(() => get("change", ask), (c) => {
     const p = c.chance_of_making_it;
     const b = p === null ? { word: c.outbound.status === "departed" ? "The second train has left" : c.outbound.status === "cancelled" || c.inbound.status === "cancelled" ? "This change won't work" : "Not worked out yet", tone: "", lamps: ["", "", ""] } : band(p);
@@ -327,7 +345,6 @@ async function change(q) {
         h("div", { class: "times" }, `${verb} `, timeOf(s)), h("p", { class: "small" }, stateOf(s), platform(s) && [h("br"), platform(s)]),
         h("a", { class: "small", href: `#/train/${t.rid}` }, "All stops"));
     };
-    const f = c.inbound_train.arrival_forecast;
     return [back(), h("h1", {}, title),
       h("section", { class: "card" },
         h("div", { class: "answer" }, signal(b.lamps), h("div", { role: "status" },
@@ -338,8 +355,9 @@ async function change(q) {
           h("div", {}, h("dt", {}, c.outbound.status === "departed" ? "Actual gap" : "Gap now"), h("dd", {}, c.expected_gap_min === null ? "None" : `${c.expected_gap_min} min`)),
           h("div", {}, h("dt", {}, "Time to allow"), h("dd", {}, c.minutes_needed === null ? "Not known" : `${c.minutes_needed} min`))),
         p !== null && h("p", { class: "small soft" }, h("br"), `Worked out at ${hm(c.scored_at)}. It doesn't include the second train being cancelled.`, c.uncertain && " Train data was patchy then, so trust this less.")),
+      advice(c, ask),
       h("div", { class: "legs" }, leg("First train", c.inbound_train, c.inbound, "Arrives"), leg("Second train", c.outbound_train, c.outbound, "Leaves")),
-      f && forecastCard(f, c.hub.name, c.inbound.planned)];
+      c.arrival_range && forecastCard({ likely: c.arrival_range[1], range80: [c.arrival_range[0], c.arrival_range[2]], scored_at: c.scored_at, uncertain: c.uncertain }, c.hub.name, c.inbound.planned)];
   });
 }
 
@@ -349,13 +367,38 @@ async function about() {
     h("h1", {}, "About the numbers"),
     h("p", {}, "Train times, platforms and cancellations come from National Rail's Darwin feed."),
     h("h2", {}, "Chance of making a change"),
-    h("p", {}, "A model trained on past journeys works this out 60, 30, 15 and 5 minutes before the second train is due to leave. You make it if you have the industry's minimum change time for that station after your first train arrives. It assumes the second train runs."),
+    h("p", {}, "A model trained on past journeys works this out from the latest reports on both trains, starting 4 hours before the second train is due to leave. You make it if you have the industry's minimum change time for that station after your first train arrives. It assumes the second train runs."),
     h("p", {}, "The signal has four settings: 90% or more, 70% to 89%, 40% to 69%, and under 40%."),
+    h("p", {}, h("a", { href: "#/scorecard" }, "See how often it was right"), "."),
     h("h2", {}, "Arrival forecast"),
-    h("p", {}, "Worked out 60 and 15 minutes before arrival on the routes the model covers. The range is set so that about 8 arrivals in 10 fall inside it."),
+    h("p", {}, "On a change page it is for the station where you change. On a train page it covers 25 routes, and is worked out 60 and 15 minutes before arrival. The range is set so that about 8 arrivals in 10 fall inside it."),
     h("h2", {}, "What it doesn't do"),
-    h("p", {}, "It covers changes at three stations. It doesn't sell tickets, and it isn't run by a train company. Check with station staff before you rely on it."),
+    h("p", {}, `It covers one change, at ${s.connection_hubs.length} stations. It doesn't sell tickets, and it isn't run by a train company. Check with station staff before you rely on it.`),
     h("p", { class: "small soft" }, `Model versions: arrival ${s.model_runs.arrival.slice(0, 8)}, change ${s.model_runs.connection.slice(0, 8)}.`)]);
+}
+
+async function scorecard() {
+  document.title = "How often it was right";
+  const day = (d) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }).format(new Date(`${d}T12:00:00Z`));
+  const pc = (x) => `${(100 * x).toFixed(1)}%`;
+  const table = (heads, body) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", { scope: "col" }, x)))),
+    h("tbody", {}, body.map((r) => h("tr", {}, r.map((x, i) => h(i ? "td" : "th", i ? {} : { scope: "row" }, x)))))));
+  const words = ["Under 40%", "40% to 69%", "70% to 89%", "90% or more"];
+  await live(() => Promise.all([get("scorecard"), get("status")]).then(([c, s]) => ({ c, names: Object.fromEntries(s.connection_hubs.map((x) => [x.crs, x.name])) })), ({ c, names }) => [
+    back(), h("h1", {}, "How often it was right"),
+    h("p", {}, `We checked ${c.n.toLocaleString("en-GB")} forecasts from ${day(c.first_day)} to ${day(c.last_day)}, for trains and stations the model hadn't learned from, before the first train had arrived. On average it said ${pc(c.said)} would make their change, and ${pc(c.happened)} did.`),
+    h("p", { class: "soft" }, "These days were also used to choose how the model is set up, so this isn't its final test. That will use later months it has never seen."),
+    h("h2", {}, "When we said this, that happened"),
+    table(["We said", "Average", "Made it", "Forecasts"], c.bands.map((b) => [words[[0, 0.4, 0.7, 0.9].indexOf(b.from)], pc(b.said), pc(b.happened), b.n.toLocaleString("en-GB")])),
+    h("h2", {}, "How early it helps"),
+    h("p", {}, "Error is 0 for a perfect forecast. The simple rule only looks at the gap in the timetable."),
+    table(["Before second train", "Our error", "Simple rule"], c.leads.map((l) => [l.minutes < 60 ? `${l.minutes} minutes` : l.minutes === 60 ? "1 hour" : `${l.minutes / 60} hours`, l.error.toFixed(3), l.simple_error.toFixed(3)])),
+    h("h2", {}, "By station"),
+    table(["Station", "We said", "Made it", "Forecasts"], c.stations.map((s) => [names[s.crs] + (s.trained_on ? "" : " *"), pc(s.said), pc(s.happened), s.n.toLocaleString("en-GB")]).sort((a, b) => a[0].localeCompare(b[0]))),
+    h("p", { class: "small soft" }, "* The model never learned from this station."),
+    h("h2", {}, "By day"),
+    table(["Day", "We said", "Made it", "Forecasts"], c.days.map((d) => [day(d.day), pc(d.said), pc(d.happened), d.n.toLocaleString("en-GB")])),
+    h("p", { class: "small soft" }, `Model version ${c.run_id.slice(0, 8)}.`)]);
 }
 
 const back = () => h("a", { class: "back", href: "#/", onclick: (e) => { if (cameFrom) { e.preventDefault(); history.back(); } } }, "Back");
@@ -427,6 +470,7 @@ function route(e) {
   else if (path.startsWith("/train/")) train(path.slice(7));
   else if (path === "/change") change(q);
   else if (path === "/about") about();
+  else if (path === "/scorecard") scorecard();
   else home();
 }
 addEventListener("hashchange", route);

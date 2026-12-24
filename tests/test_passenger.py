@@ -13,11 +13,13 @@ from fastapi.testclient import TestClient
 
 from rail_risk.passenger import api as A
 from rail_risk.passenger import board as B
+from rail_risk.passenger import score as S
 from rail_risk.passenger.clock import Clock, parse_utc
 from rail_risk.serving import provenance as PV
 
 DAY = date(2026, 10, 8)
 IN, OUT, GONE = "202610080000001", "202610080000002", "202610080000003"
+EARLY = "202610080000004"
 
 
 def T(hhmm: str, sec: int = 0) -> pd.Timestamp:
@@ -31,7 +33,16 @@ def E(hhmm: str) -> int:
 def write(root, table, rows, split="train_pool"):
     df = pd.DataFrame(rows).assign(split=split)
     for c in df.columns:
-        if c in ("message_time", "pt_arr", "pt_dep", "est", "actual"):
+        if c in (
+            "message_time",
+            "pt_arr",
+            "pt_dep",
+            "est",
+            "actual",
+            "wt_arr",
+            "wt_dep",
+            "wt_pass",
+        ):
             df[c] = pd.to_datetime(df[c], utc=True).astype("datetime64[us, UTC]")
     d = root / table / f"service_date={DAY}"
     d.mkdir(parents=True)
@@ -52,13 +63,13 @@ def point(rid, seq, tpl, arr=None, dep=None, seen="02:00", cancelled=False):
 def upd(rid, tpl, event, seen, arr=None, dep=None, **k):
     base = {"rid": rid, "tpl": tpl, "event": event, "pt_arr": arr and T(arr), "pt_dep": dep and T(dep),
             "est": None, "actual": None, "delayed": False, "plat": None, "plat_suppressed": False,
-            "suppressed": False, "actual_removed": False, "message_time": seen}  # fmt: skip
+            "suppressed": False, "actual_removed": False, "wt_arr": None, "wt_dep": None, "wt_pass": None, "message_time": seen}  # fmt: skip
     return {**base, **k}
 
 
 def make_day(root, split="train_pool"):
     write(root, "schedules", [
-        sched(IN), sched(OUT), sched(GONE), sched(GONE, "08:00", deleted=True),
+        sched(IN), sched(OUT), sched(EARLY), sched(GONE), sched(GONE, "08:00", deleted=True),
         sched("202610080000009", train_cat="BR"),
     ], split)  # fmt: skip
     write(root, "schedule_points", [
@@ -67,6 +78,7 @@ def make_day(root, split="train_pool"):
         point(OUT, 0, "NEWST", dep="09:20"), point(OUT, 9, "EUSTON", arr="10:40"),
         point(OUT, 0, "NEWST", dep="09:20", seen="09:10", cancelled=True),
         point(OUT, 9, "EUSTON", arr="10:40", seen="09:10", cancelled=True),
+        point(EARLY, 0, "BRST", dep="07:20"), point(EARLY, 9, "NEWST", arr="08:30"),
         point(GONE, 0, "NEWST", dep="09:30"), point(GONE, 9, "EUSTON", arr="10:50"),
         point("202610080000009", 0, "NEWST", dep="09:25"),
     ], split)  # fmt: skip
@@ -96,6 +108,20 @@ def day(tmp_path):
     return tmp_path
 
 
+class FakeScorer:
+    """Fixed answers, so these tests need no trained model."""
+
+    hubs, max_lead, max_gap, run_id = ("BHM", "MAN"), 60, 60, "fake"
+
+    def score(self, board, pairs, now):
+        late = 0.2 if now < E("09:05") else 0.6
+        return [
+            {"p_miss": 0.01 if p["in_rid"] == EARLY else late, "stale": False, "arrived": False,
+             "arrival": [now, now + 60, now + 120]}
+            for p in pairs
+        ]  # fmt: skip
+
+
 @pytest.fixture
 def client(day, monkeypatch):
     con = sqlite3.connect(day / "ledger.sqlite")
@@ -106,16 +132,13 @@ def client(day, monkeypatch):
          "point": p, "final_lo": p - 2, "final_hi": p + 6, "p_late_final": 0.1, "horizon_min": 60, "stale": 0}
         for t, p in (("08:45", 1.0), ("09:05", 4.0))
     ]).to_sql("arrival", con, index=False)  # fmt: skip
-    pd.DataFrame([
-        {"in_rid": IN, "out_rid": OUT, "hub": "BHM", "snap_time": f"2026-10-08 {t}:00", "p_final": p,
-         "mct_min": 12.0, "stale": 0}
-        for t, p in (("08:20", 0.2), ("09:05", 0.6))
-    ]).to_sql("pair", con, index=False)  # fmt: skip
     con.commit()
     con.close()
     monkeypatch.setattr(A, "BOARD", day / "board.sqlite")
     monkeypatch.setattr(A, "LEDGER", day / "ledger.sqlite")
     monkeypatch.setattr(A, "_local", type("L", (), {})())
+    monkeypatch.setattr(A, "scorer", FakeScorer)
+    monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
     c = TestClient(A.app)
 
     def at(hhmm):
@@ -261,6 +284,102 @@ def test_the_change_answer_follows_the_clock(client):
     assert late["chance_of_making_it"] is None and "cancelled" in late["why_none"]
     r = client("08:20").get("/api/change", params={"inbound": IN, "outbound": OUT, "hub": "MAN"})
     assert r.status_code == 422
+
+
+def test_the_change_page_says_what_to_do_if_it_is_missed(client):
+    q = {"inbound": IN, "outbound": OUT, "hub": "BHM", "to": "EUS", "from": "BRI"}
+    r = client("07:10").get("/api/change", params=q).json()
+    assert [n["rid"] for n in r["if_missed"]] == [GONE]
+    assert r["if_missed"][0]["arrival"]["planned"] == "2026-10-08T11:50:00+01:00"
+    r = client("08:21").get("/api/change", params=q).json()
+    assert r["if_missed"] == [] and r["safer_start"] is None  # deleted; the early train has gone
+
+
+def test_a_safer_start_is_only_offered_while_it_can_be_caught(client, monkeypatch):
+    monkeypatch.setattr(FakeScorer, "max_lead", 240)
+    q = {"inbound": IN, "outbound": OUT, "hub": "BHM", "from": "BRI"}
+    s = client("07:10").get("/api/change", params=q).json()["safer_start"]
+    assert s["inbound_rid"] == EARLY and s["chance_of_making_it"] == 0.99
+    assert client("07:21").get("/api/change", params=q).json()["safer_start"] is None
+
+
+def test_a_station_without_the_model_and_a_missing_model_are_said_plainly(
+    client, monkeypatch, tmp_path
+):
+    q = {"inbound": IN, "outbound": OUT, "hub": "BRI"}
+    assert "aren't covered" in client("08:20").get("/api/change", params=q).json()["detail"]
+    monkeypatch.undo()
+    monkeypatch.setattr(A, "MODEL_CARD", tmp_path / "none.json")
+    with pytest.raises(A.HTTPException, match="not here"):
+        A.scorer.__wrapped__()
+
+
+# ---- the change model's inputs
+
+
+def test_the_model_sees_only_what_was_known_at_that_minute(day):
+    b = B.Board(day / "board.sqlite")
+    pair = [{"in_rid": IN, "out_rid": OUT, "hub": "BHM", "tpl": "NEWST", "mct_min": 12.0}]
+
+    def at(now):
+        return S.rows(b, pair, now).iloc[0]
+
+    r = at(E("08:03"))
+    assert r["gap"] == 20 and r["slack_min"] == 8 and r["horizon_min"] == 77
+    assert pd.isna(r["in_last_late_s"]) and pd.isna(r["in_fc_late_s"])
+    r = at(E("08:45"))
+    assert (r["in_last_late_s"], r["in_last_age_s"], r["in_fc_late_s"]) == (180, 42 * 60, 240)
+    assert pd.isna(r["in_arr_late_s"]) and r["cong_recent_n"] == 0
+    r = at(E("09:09"))
+    assert r["in_arr_late_s"] == 360 and r["cong_recent_n"] == 1 and not r["out_cancel_known"]
+    r = at(E("09:10"))
+    assert r["out_cancel_known"] and r["cong_cancel_n"] == 1
+
+
+def test_trains_that_never_met_on_paper_get_no_row(day):
+    b = B.Board(day / "board.sqlite")
+    pair = {"hub": "MAN", "tpl": "MANC", "mct_min": 10.0, "in_rid": IN, "out_rid": OUT}
+    assert S.rows(b, [pair], E("08:45")).empty
+    assert S.rows(b, [{**pair, "tpl": "NEWST"}], E("01:00")).empty  # before the timetable
+
+
+def test_the_longest_silence_counts_the_one_still_running(day):
+    b = B.Board(day / "board.sqlite")
+    s = b.silence(E("08:59"), (15, 60))
+    assert s["age"] == 18 and s[15] == 18 and s[60] == 18
+
+
+def test_the_real_scorer_answers_in_the_shape_the_site_uses(day, monkeypatch):
+    """FakeScorer stands in for it above, so the two must agree."""
+    sc = object.__new__(S.Scorer)
+    sc.hubs, sc.max_lead, sc.max_gap, sc.run_id = ("BHM",), 60, 60, "x"
+    sc.bar, sc.guard = {("*", -1): 0.5}, S.Guard(design="widen")
+    monkeypatch.setattr(
+        sc, "predict", lambda d: d.assign(p_model=0.3, arr_lo=1, arr_mid=2, arr_hi=9)
+    )
+    b = B.Board(day / "board.sqlite")
+    good = {"in_rid": IN, "out_rid": OUT, "hub": "BHM", "tpl": "NEWST", "mct_min": 12.0}
+    none, got = sc.score(b, [{**good, "in_rid": "x"}, good], E("08:45"))
+    assert none is None and got.keys() == FakeScorer().score(b, [good], E("08:45"))[0].keys()
+    assert got["p_miss"] == 0.3 and got["arrival"][0] == E("09:01")
+    assert sc.score(b, [good], E("08:19")) == [None]  # more than max_lead before
+
+
+def test_values_between_fitted_lead_times_are_read_in_a_straight_line():
+    v = S._Between({10: 1.0, 20: 3.0})
+    assert [v.get(x) for x in (0, 10, 15, 20, 99)] == [1.0, 1.0, 2.0, 3.0, 3.0]
+
+
+def test_two_versions_in_one_second_do_not_repeat_or_hide_a_stop(tmp_path):
+    make_day(tmp_path)
+    d = tmp_path / "schedule_points" / f"service_date={DAY}" / "x.parquet"
+    df = pq.read_table(d).to_pandas()
+    more = df[(df.rid == IN)].assign(message_time=T("08:00") + pd.Timedelta("0.2s"))
+    last = more.assign(message_time=T("08:00") + pd.Timedelta("0.7s"), cancelled=True)
+    pq.write_table(pa.Table.from_pandas(pd.concat([df, more, last]), preserve_index=False), d)
+    B.build(tmp_path, [DAY], tmp_path / "b.sqlite", tmp_path / "st.parquet", 1)
+    calls = B.Board(tmp_path / "b.sqlite").train(IN, E("08:05"))["calls"]
+    assert len(calls) == 3 and all(c["cancelled"] for c in calls)
 
 
 def test_status_labels_the_replay_and_flags_silence(client):

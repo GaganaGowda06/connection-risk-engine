@@ -1,7 +1,7 @@
 {
  "raw_parity": {
   "trains": 150,
-  "stop_sides_checked": 4126,
+  "stop_sides_checked": 3538,
   "different": 0,
   "first": []
  },
@@ -15,18 +15,33 @@
    "share": 0.819
   }
  },
+ "live_model": {
+  "inputs_checked": 31500,
+  "inputs_different": 0,
+  "first": [],
+  "between_fitted_times_one_day": {
+   "n": 7199,
+   "missed": 0.0628,
+   "said": 0.0688,
+   "brier": 0.0353,
+   "simple_rule_brier": 0.0529,
+   "ece": 0.0079
+  }
+ },
  "changes": {
-  "offered": 72,
-  "with_a_chance": 7,
+  "offered": 100,
+  "with_a_chance": 92,
+  "with_a_next_train": 99,
   "wrong": 0,
-  "first": []
+  "first": [],
+  "slowest_ms": 44
  },
  "load_one_worker_8_users": {
-  "requests": 2204,
+  "requests": 653,
   "errors": 0,
-  "per_second": 220,
-  "p95_ms": 51.1
+  "per_second": 65,
+  "p95_ms": 339.3
  },
- "restart_s": 0.7,
+ "restart_s": 1.2,
  "same_answers_after_kill": true
 }
