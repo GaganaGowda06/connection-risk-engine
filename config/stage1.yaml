@@ -8,4 +8,8 @@ clock_change_days: [2025-10-26, 2026-03-29]
 splits:
   oot_week: {start: 2026-10-17, end: 2026-10-23}
   winter_test: {start: 2026-02-01, end: 2026-02-28}
+  # Everything after the original window is closed by default: never trained, tuned or calibrated
+  # on, and readable only for the final test (reading_split("fresh_test", "final_test")), once,
+  # after the system is frozen. 2026-10-25 stays outside because hours of it were parsed earlier.
+  fresh_test: {start: 2026-10-26, end: 2099-12-31}
 default_split: train_pool

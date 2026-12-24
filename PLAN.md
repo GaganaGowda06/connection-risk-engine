@@ -105,3 +105,25 @@ Scope: every number on screen links to a model output or a verified rule; Delay 
 Done means: an audit of the demo with no untraced number, and the README states every GOAL test with evidence and run ids.
 
 Result (2026-10-30): audit in reports/stage7_audit.md. All 41 numeric and time fields in /health, /risk, /connection and /inbound state their source in the response (tests/test_traceability.py, runs in CI); every README result number is found in the file it cites (scripts/audit_readme_numbers.py, 35 checks). The network service prices no Delay Repay, so its rules were not re-verified; they stay as checked on 2026-10-15. Break tests: missing MCT source, run id mismatch and stale feed each refuse or show the reason. Test 8 is met for the network service and the README; the demo UI was not built. Still open: test 6b, and the legacy path keys Delay Repay by TOC code.
+
+## Passenger app (started 2026-12-23)
+A free, no-login website that answers "Will I make my change?" with a chance, an arrival range and the next train. It is built on the network service above, whose five endpoints and ledger stay as they are. Live capture is parked. Recorded days play forward minute by minute instead, and every page says so.
+
+### Stage 8: foundation - BUILT 2026-12-23
+Scope: lock 2026-10-26 onward as split=fresh_test, check archive files day by day, replay a recorded day minute by minute, search from any station, UK times.
+Done means: the locked months cannot be read before a freeze file exists; the replay never shows a message before it arrived; search works at any station; bad input gets a clear refusal; restart gives the same answers. Met on 2026-10-08 (validation day): 4,126 stop sides on 150 random trains and minutes match the raw messages (reports/passenger/checks.json).
+Limits: one replay day is scored; the prediction model covers only the routes in config/routes.yaml, and changes only at BHM, MAN and BRI; forecasts come at 60 and 15 minutes before arrival, not continuously; an answer can lag the clock by up to 10 seconds.
+
+### Stage 9: website - BUILT 2026-12-24
+Scope: home, search results, train page, change page and an about page, served by the passenger API on October data, usable on a phone.
+Done means: a passenger can go from two station names to a chance for a change at BHM, MAN or BRI; pages refresh on their own; every bad link, empty result, outage and replay state says so in words. Met on 2026-10-08 (reports/passenger/checks.json): 72 changes offered over three times of day, none wrong against the ledger; 220 requests a second with one worker, p95 51 ms, no errors.
+Limits: the chance starts 60 minutes before the second train, so most journeys looked up early show a start time and not a number (7 of those 72 had one). One change only, at three stations. Not hosted anywhere: it runs on this machine.
+
+### Stage 10: stronger features
+Forecasts every 5 minutes and earlier than 60 minutes out, next-train advice after a missed change, more hubs, public accuracy scorecard.
+
+### Stage 11: upkeep
+Daily scoring, alerts, monthly retraining that ships only if it beats the current model, one-step rollback.
+
+### Stage 12: final test
+Freeze commit, models and thresholds, then score split=fresh_test once. Report before and after the 2026-12-13 timetable change separately. Before it: fill the missing archive hours. On disk today 9 of 57 days (2026-10-26 to 2026-12-21) are complete with both neighbours, 23 are complete but a neighbour is not, 18 have gaps and 7 are missing (reports/data_quality/days.csv).

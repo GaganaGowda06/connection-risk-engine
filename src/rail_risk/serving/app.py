@@ -223,6 +223,14 @@ def connection(req: ConnectionRequest) -> dict:
     return out
 
 
+def _utc_minute(text: str, name: str) -> pd.Timestamp:
+    """The pattern lets impossible dates such as 2026-13-45 through; say so instead of failing."""
+    try:
+        return pd.Timestamp(text, tz="UTC")
+    except ValueError as e:
+        raise HTTPException(422, f"{name} is not a real date and time: {text}") from e
+
+
 @app.get("/inbound")
 def inbound(
     hub: HUBS,
@@ -237,7 +245,7 @@ def inbound(
         meta = _meta(store)
         if not meta["data_as_of"]:
             raise HTTPException(503, "no data yet")
-        clock = pd.Timestamp(at, tz="UTC") if at else pd.Timestamp(meta["data_as_of"])
+        clock = _utc_minute(at, "at") if at else pd.Timestamp(meta["data_as_of"])
         start = (clock - pd.Timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S")
         end = (clock + pd.Timedelta(minutes=60)).strftime("%Y-%m-%d %H:%M:%S")
         rows = store.inbound_summary(hub, start, end, limit)
@@ -270,6 +278,7 @@ def services(
     null, and a service with no time for the chosen side is not listed."""
     if not origin and not dest:
         raise HTTPException(422, "give origin, dest or both (three-letter station codes)")
+    _utc_minute(near, "near")
     store = _store()
     try:
         chk = _chk(store)

@@ -192,6 +192,9 @@ GATE_DONE = Path("reports/serving/oot_replay_scored.json")
 GATE_GUARD_V2 = Path("reports/serving/guard_v2.json")
 GATE_SECOND = Path("reports/serving/oot_gap_second_look.json")
 GATE_AUDIT = Path("reports/connections/stage5/label_audit.json")
+FRESH_FREEZE = Path("reports/final_test/freeze.json")
+FRESH_DONE = Path("reports/final_test/scored.json")
+FREEZE_KEYS = ("commit", "arrival_run", "calibration_run", "pmiss_run", "artifacts_sha256")
 
 
 def oot_already_scored() -> bool:
@@ -224,9 +227,34 @@ def second_look_gate() -> None:
         raise PermissionError(f"the second look was already done: {GATE_SECOND}")
 
 
+def fresh_gate() -> None:
+    """fresh_test (every service date after 2026-10-25) opens for the final test only: once, and
+    only after a freeze file names the commit, the runs and the artifacts that will be scored."""
+    if FRESH_DONE.exists():
+        raise PermissionError(f"fresh_test was already scored: {FRESH_DONE}")
+    if not FRESH_FREEZE.exists():
+        raise PermissionError(f"fresh_test stays closed until {FRESH_FREEZE} exists")
+    try:
+        frozen = json.loads(FRESH_FREEZE.read_text())
+    except ValueError as exc:
+        raise PermissionError(f"{FRESH_FREEZE} is not readable JSON") from exc
+    missing = [k for k in FREEZE_KEYS if not (isinstance(frozen, dict) and frozen.get(k))]
+    if missing:
+        raise PermissionError(f"{FRESH_FREEZE} does not name {', '.join(missing)}")
+
+
+def closed_days(days: list[date], split: str, cfg: Stage1Config | None = None) -> list[date]:
+    """The fresh_test dates in `days` that a reader working on another split must not touch."""
+    cfg = cfg or load_stage1_config()
+    if split == "fresh_test":
+        return []
+    return sorted(d for d in days if split_for(d, cfg) == "fresh_test")
+
+
 @contextmanager
 def reading_split(split: str, purpose: str):
-    """Let train_pool_table read one other split inside the block. Only the February stress report
+    """Let train_pool_table read one other split inside the block. fresh_test opens only for the
+    final test, once, after the freeze. Only the February stress report
     may read winter_test, once; oot_week opens only for the Stage 6 replay (once) and the one
     labelled second look at the 2026-10-20 gap (once)."""
     global _ACTIVE_SPLIT
@@ -234,6 +262,8 @@ def reading_split(split: str, purpose: str):
         replay_gate()
     elif (split, purpose) == ("oot_week", "oot_gap_second_look"):
         second_look_gate()
+    elif (split, purpose) == ("fresh_test", "final_test"):
+        fresh_gate()
     elif purpose == "pair_label_audit" and split in ("oot_week", "winter_test"):
         if GATE_AUDIT.exists():  # counting only, once: the audit writes this file when done
             raise PermissionError(f"the pair label audit was already done: {GATE_AUDIT}")
@@ -253,7 +283,8 @@ def train_pool_table(
     service_dates: list[date] | None = None,
     where: "ds.Expression | None" = None,
 ) -> pa.Table:
-    """The only way a model stage reads a table: train_pool rows, never oot_week or winter_test.
+    """The only way a model stage reads a table: train_pool rows, never oot_week,
+    winter_test or fresh_test.
 
     `service_dates` limits the read to those partitions (a day at a time keeps memory small);
     `where` adds a row filter on top of the split filter."""

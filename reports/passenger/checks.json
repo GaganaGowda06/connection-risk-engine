@@ -1,0 +1,32 @@
+{
+ "raw_parity": {
+  "trains": 150,
+  "stop_sides_checked": 4126,
+  "different": 0,
+  "first": []
+ },
+ "day_sanity_not_a_result": {
+  "range80_hit_15min": {
+   "arrivals": 1543,
+   "share": 0.818
+  },
+  "range80_hit_60min": {
+   "arrivals": 1540,
+   "share": 0.819
+  }
+ },
+ "changes": {
+  "offered": 72,
+  "with_a_chance": 7,
+  "wrong": 0,
+  "first": []
+ },
+ "load_one_worker_8_users": {
+  "requests": 2204,
+  "errors": 0,
+  "per_second": 220,
+  "p95_ms": 51.1
+ },
+ "restart_s": 0.7,
+ "same_answers_after_kill": true
+}
