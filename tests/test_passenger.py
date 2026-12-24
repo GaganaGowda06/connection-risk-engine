@@ -249,7 +249,9 @@ def test_an_uncovered_route_says_so(client, monkeypatch):
     assert p["items"] == [] and "not covered" in p["why_none"]
 
 
-def test_the_change_answer_follows_the_clock(client):
+def test_the_change_answer_follows_the_clock(client, monkeypatch):
+    monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
+
     def ask(at):
         q = {"inbound": IN, "outbound": OUT, "hub": "BHM"}
         return client(at).get("/api/change", params=q).json()
