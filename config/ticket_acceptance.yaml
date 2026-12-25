@@ -1,0 +1,9 @@
+# National Rail's rule for a cancelled train, read from its own page on the checked date.
+# It covers cancelled trains only, not delays, and the ticket must have been bought before the
+# cancelled train was due to leave. Operators are listed by Darwin TOC code. LM is both London
+# Northwestern Railway and West Midlands Railway, and both are on the page. An operator that is
+# not listed here is not on the page: say "ask staff", never "not allowed".
+source_url: https://www.nationalrail.co.uk/help-and-assistance/ticket-acceptance/
+checked: 2026-12-24
+hours: 2
+operators: [VT, CC, CH, XC, GX, GN, GW, LE, GR, LM, NT, SW, SE, SN, TL, TP]

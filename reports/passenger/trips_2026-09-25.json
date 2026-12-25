@@ -1,0 +1,75 @@
+{
+ "days": [
+  "2026-09-25",
+  "2026-09-26"
+ ],
+ "early_warning_arrivals": {
+  "n": 1522,
+  "error_min": 5.25,
+  "error_without_min": 5.34,
+  "inside_80": 0.79,
+  "inside_80_without": 0.712
+ },
+ "be_there_by": {
+  "picks": {
+   "0.8": {
+    "n": 79,
+    "said": 0.926,
+    "in_time": 0.975
+   },
+   "0.9": {
+    "n": 78,
+    "said": 0.964,
+    "in_time": 0.962
+   },
+   "0.95": {
+    "n": 63,
+    "said": 0.982,
+    "in_time": 0.968
+   }
+  },
+  "all_shown": [
+   {
+    "from": 0,
+    "n": 97,
+    "said": 0.067,
+    "in_time": 0.103
+   },
+   {
+    "from": 0.4,
+    "n": 68,
+    "said": 0.549,
+    "in_time": 0.412
+   },
+   {
+    "from": 0.7,
+    "n": 122,
+    "said": 0.818,
+    "in_time": 0.811
+   },
+   {
+    "from": 0.9,
+    "n": 102,
+    "said": 0.928,
+    "in_time": 0.931
+   },
+   {
+    "from": 0.95,
+    "n": 295,
+    "said": 0.988,
+    "in_time": 0.986
+   }
+  ]
+ },
+ "following": {
+  "journeys": 108,
+  "no_end_reported": 4,
+  "told_to_change_plan": 2,
+  "alerts_most_on_one_journey": 1,
+  "journeys_forced_to_change": 11,
+  "sooner": 1.0,
+  "later": 0.0,
+  "mean_min_saved_when_told": 21.0,
+  "median_min_saved_when_told": 21.0
+ }
+}

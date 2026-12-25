@@ -10,6 +10,7 @@ with the reason.
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -21,9 +22,15 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi import Path as UrlPath
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from rail_risk.config import load_routes
 from rail_risk.ingest.mct import MCT_FILE, load_mct_table, mct_lookup
+from rail_risk.passenger import ask as K
+from rail_risk.passenger import journeys as J
+from rail_risk.passenger import past as H
+from rail_risk.passenger import planner as P
+from rail_risk.passenger import turns as U
 from rail_risk.passenger.board import Board
 from rail_risk.passenger.clock import LONDON, Clock
 from rail_risk.passenger.score import Scorer
@@ -43,6 +50,8 @@ MCT = Path(os.environ.get("RAIL_MCT", MCT_FILE))
 DEMO = os.environ.get("RAIL_DEMO") == "1"
 MODELS = Path(os.environ.get("RAIL_CHANGE_MODELS", "data/interim/passenger/models"))
 SCORECARD = MODEL_CARD.parent / "scorecard.json"
+RID_OR_CHANGE = r"^\d{15}(-\d{15}-[A-Za-z]{3})?$"
+PAST = Path(os.environ.get("RAIL_PAST", "data/interim/passenger/past.sqlite"))
 FIRST_HORIZON_MIN = 60
 LATER_S = 2 * 3600  # how far past the second train to look for the next ones
 MAX_LATER, MAX_SOONER = 3, 4
@@ -414,18 +423,8 @@ def trains(
     """Direct trains leaving a station from a UK local time (default now), at any station."""
     now, b = clock().now(), board()
     o, d = stations_asked(origin, dest)
-    lo, hi, early = window(at, window_min, now)
-    found = []
-    for rid in b.candidates(o, "dep", early, hi, now, waiting=not at):
-        t = known_train(rid, now)
-        if t is None:
-            continue
-        leg = leg_of(t, o, d, lo, hi, None if at else now)
-        if leg is None:
-            continue
-        found.append((t, *leg))
-        if len(found) == limit:
-            break
+    lo, _, _ = window(at, window_min, now)
+    found = find_trains(o, d, at, window_min, now, limit)
     return {
         "from": {"crs": o, "name": b.station_name(o)},
         "to": {"crs": d, "name": b.station_name(d)} if d else None,
@@ -445,13 +444,49 @@ def trains(
     }
 
 
+def find_trains(
+    o: str, d: str | None, at: str | None, minutes: int, now: int, limit: int
+) -> list[tuple[dict, dict, dict]]:
+    """Direct trains with their stop at `o` and the later one at `d`, or their last."""
+    lo, hi, early = window(at, minutes, now)
+    found = []
+    for rid in board().candidates(o, "dep", early, hi, now, waiting=not at):
+        t = known_train(rid, now)
+        if t is None:
+            continue
+        leg = leg_of(t, o, d, lo, hi, None if at else now)
+        if leg is None:
+            continue
+        found.append((t, *leg))
+        if len(found) == limit:
+            break
+    return found
+
+
 @app.get("/api/train/{rid}")
 def train(rid: str = UrlPath(pattern=RID)) -> dict:
     now = clock().now()
     t = known_train(rid, now)
     if t is None:
         raise HTTPException(404, "No such train is known at this time.")
-    return {**public_train(t), "prediction": predictions(t, now), "freshness": freshness(now)}
+    p = predictions(t, now)
+    ends = [c for c in t["calls"] if c["arr"] is not None]
+    shown = {x["destination"] for x in p["items"]}
+    # the last stop always gets a range; the stops the arrival model covers get theirs as well
+    p["items"] = [v for c in ends if c["crs"] in shown or c is ends[-1]
+                  if best(c, "arr") - now <= H.MAX_LEAD * 60 and (v := arrival_view(t, c, now))]  # fmt: skip
+    if p["items"]:
+        p["why_none"] = None
+    elif ends and ends[-1]["arr_actual"] is not None:
+        p["why_none"] = "The train has arrived."
+    elif ends and not ends[-1]["cancelled"]:
+        p["why_none"] = f"The first forecast comes {H.MAX_LEAD // 60} hours before arrival."
+    return {
+        **public_train(t),
+        "prediction": p,
+        "warning": turn_out(t, now),
+        "freshness": freshness(now),
+    }
 
 
 def passes(t: dict, crs: str, leg: tuple[dict, dict]) -> bool:
@@ -611,12 +646,7 @@ def change(
     this = Change(a, ca, z, cz, hub, own, end)
     later, sooner = [], []
     if dest:
-        lo = cz["dep"] + 1
-        for t, x, y in trains_between(hub, d, lo, lo + LATER_S, now):
-            if t["rid"] not in (inbound, outbound) and not (x["cancelled"] or y["cancelled"]):
-                later.append(Change(a, ca, t, x, hub, finish=y))
-        later = sorted(later, key=lambda c: (c.finish["arr"], c.cz["dep"]))[:MAX_LATER]
-        later.sort(key=lambda c: c.cz["dep"])
+        later = later_changes(this, d, now)
     if own and not ca["arr_actual"] and own["dep"] > now:
         for t, x, y in trains_between(o, hub, now, own["dep"] - 1, now):
             c = Change(t, y, z, cz, hub, start=x)
@@ -636,6 +666,14 @@ def change(
         **out,
         "inbound_train": public_train(a),
         "outbound_train": public_train(z),
+        "trip": trip_out(
+            whole_trip(this, out, list(zip(later, after, strict=True)), now), end["arr"]
+        )
+        if end
+        else None,
+        "past": past_days(this),
+        "warnings": [turn_out(a, now), turn_out(z, now)],
+        "ticket_rule": ticket_rule(),
         "if_missed": [
             {
                 "rid": c.z["rid"],
@@ -644,6 +682,9 @@ def change(
                 "arrival": stop_state(c.finish, "arr"),
                 "chance_of_making_it": g["chance_of_making_it"],
                 "expected_gap_min": g["expected_gap_min"],
+                "ticket": J.ticket_note({"dep": cz["dep"]}, c.z["toc"], c.cz["dep"])
+                if cz["cancelled"]
+                else None,
             }
             for c, g in zip(later, after, strict=True)
         ],
@@ -671,7 +712,34 @@ def changes(
     that a direct train or a better change beats at every point are left out."""
     now, b = clock().now(), board()
     o, d = stations_asked(origin, dest)
-    lo, hi, early = window(at, window_min, now)
+    lo, _, _ = window(at, window_min, now)
+    both, hidden = find_changes(o, d, at, window_min, now)
+    return {
+        "from": {"crs": o, "name": b.station_name(o)},
+        "to": {"crs": d, "name": b.station_name(d)},
+        "searched_from": iso(lo),
+        "cancelled_first_trains": len(hidden),
+        "changes": [
+            {
+                **g,
+                "inbound_rid": c.a["rid"],
+                "outbound_rid": c.z["rid"],
+                "inbound_operator": operator(c.a["toc"]),
+                "outbound_operator": operator(c.z["toc"]),
+                "start": stop_state(c.start, "dep"),
+                "finish": stop_state(c.finish, "arr"),
+                "past": past_days(c),
+            }
+            for c, g in both[:limit]
+        ],
+        "freshness": freshness(now),
+    }
+
+
+def find_changes(o: str, d: str, at: str | None, minutes: int, now: int) -> tuple[list, set]:
+    """([(change, what judge says)], first trains left out because they are cancelled)"""
+    b = board()
+    lo, hi, early = window(at, minutes, now)
     live = None if at else now
     rids = b.candidates(o, "dep", early, hi, now, waiting=not at)
     firsts = [t for r in rids if (t := known_train(r, now))]
@@ -719,25 +787,412 @@ def changes(
 
     both = [x for i, x in enumerate(both) if not beaten(i)]
     both.sort(key=lambda x: (x[0].finish["arr"], -x[0].start["dep"]))
+    return both, hidden
+
+
+@lru_cache(maxsize=1)
+def spread() -> H.Spread:
+    return H.Spread()
+
+
+def past_days(c: Change) -> dict | None:
+    """How this change went on earlier days, by its timetable."""
+    con = getattr(_local, "past", None)
+    if con is None:
+        if not PAST.exists():
+            return None
+        con = _local.past = sqlite3.connect(f"file:{PAST}?mode=ro", uri=True, check_same_thread=False)  # fmt: skip
+    if not c.fits():
+        return None
+    key = lambda t, call, ev: (iso(call[ev])[11:16], t["toc"], t["headcode"])  # noqa: E731
+    r = c.a["rid"]
+    day = f"{r[:4]}-{r[4:6]}-{r[6:8]}"
+    return H.past_change(con, c.ca["tpl"], key(c.a, c.ca, "arr"), key(c.z, c.cz, "dep"), c.need, day)  # fmt: skip
+
+
+def model_forecast(t: dict, call: dict, now: int) -> dict | None:
+    """The arrival model's newest answer for this stop, unless what the train has reported since
+    then puts it outside the range the model gave."""
+    try:
+        items = predictions(t, now)["items"]
+    except HTTPException:  # no scored ledger: the live reports still give a range
+        return None
+    p = next((x for x in items if x["destination"] == call["crs"]), None)
+    if p is None:
+        return None
+    lo, hi = (datetime.fromisoformat(x).timestamp() for x in p["range80"])
+    told = call["arr_est"]
+    return p if told is None or lo - 60 <= told <= hi + 60 else None
+
+
+@lru_cache(maxsize=1)
+def turns() -> U.Turns | None:
+    return U.Turns() if U.TURNS.exists() else None
+
+
+def turn(t: dict, now: int) -> dict | None:
+    """The trip this train's vehicle makes first, for a train that has not started, and the group
+    of past trains it belongs to (cell) when that trip is too late and the feed has not said so."""
+    first = next((c for c in t["calls"] if c["dep"] is not None), None)
+    if first is None or first["arr"] is not None or first["dep_actual"] is not None:
+        return None
+    if first["cancelled"] or turns() is None or not 0 <= first["dep"] - now <= U.MAX_LEAD * 60:
+        return None
+    rid = board().previous(t["rid"], first["tpl"], now - now % CACHE_S)
+    prev = known_train(rid, now) if rid else None
+    if prev is None:
+        return None
+    back = next((c for c in reversed(prev["calls"]) if c["tpl"] == first["tpl"] and c["arr"] is not None), None)  # fmt: skip
+    if back is None or back["cancelled"] or back["arr"] > first["dep"]:
+        return None
+    short = U.short_by(best(back, "arr"), first["dep"], back["arr"])
+    quiet = best(first, "dep") - first["dep"] < U.QUIET_MIN * 60 and not first["dep_delayed"]
+    lead = (first["dep"] - now) / 60
+    return {"prev": prev, "back": back, "first": first, "short": short, "quiet": quiet, "lead": lead,
+            "cell": turns().read(lead, short) if quiet else None}  # fmt: skip
+
+
+def turn_out(t: dict, now: int) -> dict | None:
+    """The early warning as the pages show it: only for a train whose vehicle will be late."""
+    w = turn(t, now)
+    if w is None or w["short"] < U.SHORTS[1]:
+        return None
+    a, c = w["back"], w["cell"]
+    out = {"headcode": w["prev"]["headcode"], "rid": w["prev"]["rid"], "from": w["prev"]["calls"][0]["name"],
+           "at": w["first"]["name"], "arrival": stop_state(a, "arr"), "departure": stop_state(w["first"], "dep"),
+           "boards_say_late": not w["quiet"], "chance_late_5": None}  # fmt: skip
+    if c:
+        out |= {"chance_late_5": round(c["late_5"], 2), "chance_cancelled": round(c["cancelled"], 2),
+                "usually_late_min": round(c["q"][3]), "others_late_5": round(turns().usual(w["lead"])["late_5"], 2),
+                "seen": c["n"]}  # fmt: skip
+    return out
+
+
+def ends_at(t: dict, call: dict, now: int):
+    """When a train gets to a stop (epoch seconds at past.LEVELS)."""
+    if call["arr_actual"] is not None:
+        return [call["arr_actual"]] * len(H.LEVELS)
+    if (w := turn(t, now)) is not None and w["cell"]:
+        on_time = spread().quantiles(call["arr"], call["arr"], w["first"]["dep"], call["dep"] is None, now)  # fmt: skip
+        return U.carry(w["cell"]["q"], on_time, now)
+    if (p := model_forecast(t, call, now)) is not None:
+        lo, mid, hi = (datetime.fromisoformat(x).timestamp() for x in (p["range80"][0], p["likely"], p["range80"][1]))  # fmt: skip
+        a, z = (mid - lo) / 2, (hi - mid) / 2  # the model gives three points; fill in between
+        q = (lo - a, lo, mid - a, mid, mid + z, hi, hi + 2 * z)
+        return [max(x, now) for x in q]
+    start = next(c["dep"] for c in t["calls"] if c["dep"] is not None)
+    return spread().quantiles(best(call, "arr"), call["arr"], start, call["dep"] is None, now)
+
+
+def arrival_view(t: dict, call: dict, now: int) -> dict | None:
+    """The forecast for one stop as the pages show it."""
+    if call["cancelled"] or call["arr_actual"] is not None:
+        return None
+    w = turn(t, now)
+    if not (w and w["cell"]) and (p := model_forecast(t, call, now)) is not None:
+        return p
+    v = trip_out(J.Trip([(1.0, ends_at(t, call, now))]), call["arr"])
+    return {"destination": call["crs"], "likely": v["likely"], "range80": v["range80"], "p_15_late": v["p_15_late"],
+            "scored_at": iso(now), "minutes_before_arrival": max(0, (best(call, "arr") - now) // 60), "uncertain": False}  # fmt: skip
+
+
+def later_changes(c: Change, d: str, now: int) -> list[Change]:
+    """The next trains for somebody who misses this one, in order of departure."""
+    lo, out = c.cz["dep"] + 1, []
+    for t, x, y in trains_between(c.hub, d, lo, lo + LATER_S, now):
+        if t["rid"] not in (c.a["rid"], c.z["rid"]) and not (x["cancelled"] or y["cancelled"]):
+            out.append(Change(c.a, c.ca, t, x, c.hub, c.start, y))
+    out = sorted(out, key=lambda x: (x.finish["arr"], x.cz["dep"]))[:MAX_LATER]
+    return sorted(out, key=lambda x: x.cz["dep"])
+
+
+def whole_trip(
+    c: Change, got: dict, later: list[tuple[Change, dict]], now: int, ahead: bool = False
+) -> J.Trip | None:
+    """When the journey ends, counting the trains after this one if the change is missed. With
+    `ahead`, a change too far off for the model gets its chance from how arrivals usually spread."""
+
+    def chance(x: Change, g: dict) -> float | None:
+        p = g["chance_of_making_it"]
+        return P.paper_chance(sys.modules[__name__], x, now) if p is None and ahead and g["first_score_at"] else p  # fmt: skip
+
+    p = chance(c, got)
+    if p is None or c.finish is None:
+        return None
+    legs = [(c, p)] + [(x, chance(x, g) or 0.0) for x, g in later]
+    w = J.onward_weights([q for _, q in legs], [best(x.finish, "arr") for x, _ in legs])
+    parts = [(k, ends_at(x.z, x.finish, now)) for k, (x, _) in zip(w, legs, strict=True) if k > 0]
+    return J.Trip(parts) if parts else None
+
+
+def trip_out(t: J.Trip | None, plan: int) -> dict | None:
+    """A trip for the page. An end nobody can put a time to is null."""
+    if t is None:
+        return None
     return {
-        "from": {"crs": o, "name": b.station_name(o)},
-        "to": {"crs": d, "name": b.station_name(d)},
-        "searched_from": iso(lo),
-        "cancelled_first_trains": len(hidden),
-        "changes": [
-            {
-                **g,
-                "inbound_rid": c.a["rid"],
-                "outbound_rid": c.z["rid"],
-                "inbound_operator": operator(c.a["toc"]),
-                "outbound_operator": operator(c.z["toc"]),
-                "start": stop_state(c.start, "dep"),
-                "finish": stop_state(c.finish, "arr"),
-            }
-            for c, g in both[:limit]
-        ],
-        "freshness": freshness(now),
+        "likely": iso(t.at(0.5)),
+        "range80": [iso(t.at(0.1)), iso(t.at(0.9))],
+        "p_15_late": round(max(0.0, 1 - t.by(plan + J.LATE_S - 1)), 3),
+        "planned": iso(plan),
     }
+
+
+def options_for(
+    o: str, d: str, now: int, at: str | None = None, minutes: int = 120, ahead: bool = False
+) -> list[dict]:
+    """Every journey that can still be caught, with when it ends. Times are epoch seconds."""
+    out = []
+    for t, a, z in find_trains(o, d, at, minutes, now, 16):
+        gone = bool(a["cancelled"] or z["cancelled"])
+        trip = None if gone else J.Trip([(1.0, ends_at(t, z, now))])
+        out.append({"kind": "direct", "id": t["rid"], "tocs": [t["toc"]], "start": a, "finish": z, "hub": None,
+                    "chance": None, "cancelled": gone, "trip": trip, "past": None})  # fmt: skip
+    both = find_changes(o, d, at, minutes, now)[0][:6]
+    later = [later_changes(c, d, now) for c, _ in both]
+    said = iter(judge([x for xs in later for x in xs], now))
+    for (c, g), xs in zip(both, later, strict=True):
+        trip = whole_trip(c, g, [(x, next(said)) for x in xs], now, ahead)
+        out.append({"kind": "change", "id": f"{c.a['rid']}-{c.z['rid']}-{c.hub}", "tocs": [c.a["toc"], c.z["toc"]],
+                    "start": c.start, "finish": c.finish, "hub": c.hub, "chance": g["chance_of_making_it"],
+                    "cancelled": bool(g["off"]), "trip": trip, "past": past_days(c)})  # fmt: skip
+    for x in out:
+        x["likely"] = x["trip"].at(0.5) if x["trip"] else None if x["cancelled"] else best(x["finish"], "arr")  # fmt: skip
+        x["late"] = x["trip"].at(0.9) if x["trip"] else None
+        x["leaves"] = best(x["start"], "dep")
+    return out
+
+
+def ticket_rule() -> dict:
+    rule = J.acceptance()
+    return {"url": rule["source_url"], "checked": str(rule["checked"])}
+
+
+def option_out(x: dict, lost: dict | None) -> dict:
+    ids = x["id"].split("-")
+    notes = [J.ticket_note(lost, t, x["start"]["dep"]) for t in x["tocs"]]
+    order = {"ask": 0, "check": 1, "accepted": 2}
+    return {
+        "kind": x["kind"], "id": x["id"], "rids": ids[:2] if x["hub"] else ids[:1],
+        "hub": {"crs": x["hub"], "name": board().station_name(x["hub"])} if x["hub"] else None,
+        "operators": [operator(t) for t in x["tocs"]], "departure": stop_state(x["start"], "dep"),
+        "arrival": stop_state(x["finish"], "arr"), "chance_of_making_it": x["chance"],
+        "cancelled": x["cancelled"], "trip": trip_out(x["trip"], x["finish"]["arr"]), "past": x["past"],
+        "ticket": min(notes, key=lambda n: order[n["code"]]),
+    }  # fmt: skip
+
+
+@app.get("/api/options")
+def options(
+    origin: str = Query(alias="from", pattern=CRS),
+    dest: str = Query(alias="to", pattern=CRS),
+    mine: str | None = Query(None, pattern=RID_OR_CHANGE),
+) -> dict:
+    """What can still be caught from here, soonest arrival first, and for somebody already set on
+    one of them whether to stay with it, switch, or what to take when it is cancelled."""
+    now = clock().now()
+    o, d = stations_asked(origin, dest)
+    me, lost, waiting, at, minutes = None, None, True, None, 120
+    if mine:
+        me = _mine(mine, o, d, now)
+        waiting = me["start"]["dep_actual"] is None  # once it has left there is nothing to swap
+        if me["cancelled"]:
+            lost = {"dep": me["lost_dep"]}
+            # every train the ticket rule covers: two hours either side of the lost one
+            side = J.acceptance()["hours"] * 3600
+            if me["lost_dep"] - side > now:
+                at, minutes = iso(me["lost_dep"] - side)[:16], 2 * side // 60
+            else:
+                minutes = min(240, max(120, (me["lost_dep"] + side - now) // 60))
+    found = options_for(o, d, now, at, minutes)
+    # one that starts on the same first train is not another choice at this station
+    first = mine.split("-")[0] if mine else None
+    others = [x for x in found if not x["cancelled"] and x["id"].split("-")[0] != first]
+    others.sort(key=lambda x: (x["likely"], -x["start"]["dep"]))
+    said = J.advise(me, others) if me and waiting else None
+    return {
+        "from": {"crs": o, "name": board().station_name(o)},
+        "to": {"crs": d, "name": board().station_name(d)},
+        "mine": option_out(me, None) if me else None,
+        "advice": said and {"say": said["say"], "pick": said["pick"] and option_out(said["pick"], lost)},
+        "others": [option_out(x, lost) for x in others[:6]],
+        "cancelled_trains": sum(x["cancelled"] for x in found),
+        "ticket_rule": ticket_rule(),
+        "freshness": freshness(now),
+    }  # fmt: skip
+
+
+def _mine(ident: str, o: str, d: str, now: int) -> dict:
+    """A journey that a search no longer returns, because it has left or is cancelled."""
+    part = ident.upper().split("-")
+    a = known_train(part[0], now)
+    z = known_train(part[1], now) if len(part) > 1 else a
+    if a is None or z is None:
+        raise HTTPException(404, "One of the trains is not known at this time.")
+
+    def call(t: dict, crs: str, ev: str, after: int = -1) -> dict:
+        x = next((c for c in t["calls"] if c["crs"] == crs and c[ev] is not None and c["seq"] > after), None)  # fmt: skip
+        if x is None:
+            raise HTTPException(422, f"That train doesn't call at {board().station_name(crs)}.")
+        return x
+
+    start = call(a, o, "dep")
+    if z is a:
+        end = call(a, d, "arr", start["seq"])
+        gone = bool(start["cancelled"] or end["cancelled"])
+        trip = None if gone else J.Trip([(1.0, ends_at(a, end, now))])
+        base = {"kind": "direct", "hub": None, "tocs": [a["toc"]], "chance": None, "past": None,
+                "lost_dep": start["dep"]}  # fmt: skip
+    else:
+        hub = part[2]
+        ca, cz = call(a, hub, "arr", start["seq"]), call(z, hub, "dep")
+        end = call(z, d, "arr", cz["seq"])
+        c = Change(a, ca, z, cz, hub, start, end)
+        later = later_changes(c, d, now)
+        g, *rest = judge([c, *later], now)
+        gone, trip = g["off"], whole_trip(c, g, list(zip(later, rest, strict=True)), now)
+        base = {"kind": "change", "hub": hub, "tocs": [a["toc"], z["toc"]],
+                "chance": g["chance_of_making_it"], "past": past_days(c),
+                "lost_dep": (start if start["cancelled"] or ca["cancelled"] else cz)["dep"]}  # fmt: skip
+    return {**base, "id": ident, "start": start, "finish": end, "cancelled": gone, "trip": trip,
+            "likely": trip.at(0.5) if trip else None, "late": trip.at(0.9) if trip else None}  # fmt: skip
+
+
+@app.get("/api/by")
+def by(
+    origin: str = Query(alias="from", pattern=CRS),
+    dest: str = Query(alias="to", pattern=CRS),
+    deadline: str = Query(alias="by", pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$"),
+    sure: int = Query(90, ge=50, le=95),
+) -> dict:
+    """The latest journey that still gets there by a time, with the chance asked for."""
+    now = clock().now()
+    o, d = stations_asked(origin, dest)
+    end = uk_time(deadline)
+    window(deadline, 10, now)  # refuses a day with no timetable
+    if end <= now:
+        raise HTTPException(422, "That time has passed. Choose a later one.")
+    got = P.arrive_by(sys.modules[__name__], o, d, end, now, sure / 100)
+
+    def show(x: dict | None) -> dict | None:
+        if x is None:
+            return None
+        trains = [known_train(r, now) for r in x["id"].split("-")[:2]]
+        said = {"chance_in_time": round(x["by"], 3), "chance_cancelled": round(x["off"], 3)}
+        return {**option_out(x, None), **said, "warning": next((w for t in trains[: 1 + bool(x["hub"])] if (w := turn_out(t, now))), None)}  # fmt: skip
+
+    return {
+        "from": {"crs": o, "name": board().station_name(o)}, "to": {"crs": d, "name": board().station_name(d)},
+        "by": iso(end), "sure": sure, "pick": show(got["pick"]), "safest": show(got["safest"]),
+        "later": [show(x) for x in got["later"]], "earlier": [show(x) for x in got["earlier"]],
+        "freshness": freshness(now),
+    }  # fmt: skip
+
+
+@app.get("/api/watch")
+def watch(
+    mine: str = Query(pattern=RID_OR_CHANGE),
+    origin: str = Query(alias="from", pattern=CRS),
+    dest: str = Query(alias="to", pattern=CRS),
+) -> dict:
+    """The journey somebody follows: where they are, what comes next and whether to change plan."""
+    now = clock().now()
+    o, d = stations_asked(origin, dest)
+    w = P.watch(sys.modules[__name__], mine, o, d, now)
+    me, board_at, a = w["me"], w["board"], w["alert"]
+    plan = trip_out(me["trip"], me["finish"]["arr"])
+    alert = None
+    if a:
+        pick = a["pick"]
+        leaves = pick and (pick.get("at_hub") or pick["start"])
+        alert = {
+            "code": a["code"], "from": a["from"] or w["from"], "pick": pick and option_out(pick, {"dep": me["lost_dep"]} if me["cancelled"] else None),
+            "board": pick and {"at": leaves["name"], "departure": stop_state(leaves, "dep")} if pick and (pick["hub"] or w["stage"] != "riding") else None,
+            "then": {"departure": stop_state(a["then"].cz, "dep"), "arrival": stop_state(a["then"].finish, "arr")} if a.get("then") else None,
+            "sooner_min": round((me["likely"] - pick["likely"]) / 60) if pick and me["likely"] else None,
+        }  # fmt: skip
+    return {
+        "stage": w["stage"], "mine": w["mine"], "from": {"crs": w["from"], "name": board().station_name(w["from"])},
+        "to": {"crs": d, "name": board().station_name(d)},
+        "plan": option_out(me, None), "trip": plan, "train": {"operator": operator(w["train"]["toc"]), "to": w["train"]["calls"][-1]["name"], "rid": w["train"]["rid"]},
+        "board": {"at": board_at["name"], "departure": stop_state(board_at, "dep")},
+        "next": {"at": w["next"]["name"], "arrival": stop_state(w["next"], "arr")} if w.get("next") else None,
+        "then": {"at": w["then"]["name"], "departure": stop_state(w["then"], "dep")} if w.get("then") else None,
+        "arrival": stop_state(me["finish"], "arr"), "warning": turn_out(w["train"], now) if w["stage"] in ("waiting", "changing") else None,
+        "alert": alert, "freshness": freshness(now),
+    }  # fmt: skip
+
+
+@app.get("/api/claim")
+def claim(
+    mine: str = Query(pattern=RID_OR_CHANGE),
+    origin: str = Query(alias="from", pattern=CRS),
+    dest: str = Query(alias="to", pattern=CRS),
+) -> dict:
+    """What a delay claim needs: how late the journey ended, whose delay it was and what that
+    company's own rules say. Nothing about the passenger is asked for or kept."""
+    now = clock().now()
+    o, d = stations_asked(origin, dest)
+    me = _mine(mine, o, d, now)
+    part = mine.upper().split("-")
+    trains = [known_train(r, now) for r in part[:2]]
+    toc, plan, act, how = me["tocs"][0], me["finish"]["arr"], me["finish"]["arr_actual"], "planned"
+    if me["kind"] == "change":
+        ca = next(c for c in trains[0]["calls"] if c["crs"] == part[2] and c["arr"] is not None)
+        cz = next(c for c in trains[1]["calls"] if c["crs"] == part[2] and c["dep"] is not None)
+        need = (minutes_needed(part[2], *me["tocs"]) or 0) * 60
+        ready = None if ca["arr_actual"] is None else ca["arr_actual"] + need
+        made = ready is not None and cz["dep_actual"] is not None and ready <= cz["dep_actual"]
+        if made:
+            toc = me["tocs"][1]
+        elif ready is not None and (cz["dep_actual"] is not None or cz["cancelled"]):
+            how, act = "next_train", None
+            toc = me["tocs"][1] if cz["cancelled"] else toc
+            c = Change(trains[0], ca, trains[1], cz, part[2], me["start"], me["finish"])
+            nexts = [x for x in later_changes(c, d, now) if x.cz["dep_actual"] is not None and x.cz["dep_actual"] >= ready]  # fmt: skip
+            got = [x.finish["arr_actual"] for x in nexts if x.finish["arr_actual"] is not None]
+            act = min(got, default=None)
+        else:
+            act = None
+    late = None if act is None else max(0, (act - plan) // 60)
+    return {
+        "from": board().station_name(o), "to": board().station_name(d),
+        "travel_day": iso(me["start"]["dep"])[:10], "planned_departure": iso(me["start"]["dep"]),
+        "planned_arrival": iso(plan), "actual_arrival": iso(act), "late_min": late,
+        "counted_on": how, "cancelled": me["cancelled"],
+        "p_15_late": None if act is not None or not me["trip"] else trip_out(me["trip"], plan)["p_15_late"],
+        "trains": [{"operator": operator(t["toc"]), "headcode": t["headcode"]} for t in trains],
+        "rule": J.claim_rule(toc, operator(toc), late), "freshness": freshness(now),
+    }  # fmt: skip
+
+
+class Page(BaseModel):
+    """What the person is looking at when they ask."""
+
+    mine: str | None = Field(None, pattern=RID_OR_CHANGE)
+    origin: str | None = Field(None, alias="from", pattern=CRS)
+    dest: str | None = Field(None, alias="to", pattern=CRS)
+
+
+class Question(BaseModel):
+    text: str = Field(min_length=2, max_length=300)
+    page: Page = Page()
+
+
+@lru_cache(maxsize=2)
+def _stations(path: Path) -> tuple[dict, ...]:
+    return tuple(dict(r) for r in board().con.execute("SELECT crs, name FROM stations"))
+
+
+def all_stations() -> tuple[dict, ...]:
+    return _stations(BOARD)
+
+
+@app.post("/api/ask")
+def ask(q: Question) -> dict:
+    """A typed question, answered from the train data. The text is not kept or logged."""
+    page = q.page.model_dump(by_alias=True)
+    page = {k: v.upper() if v else None for k, v in page.items()}
+    return K.answer(sys.modules[__name__], q.text, page)
 
 
 @app.get("/api/scorecard")

@@ -4,6 +4,7 @@ import json
 from datetime import date
 from types import SimpleNamespace
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -88,3 +89,36 @@ def test_a_replay_refuses_unseen_message_files(tmp_path, split):
         Engine._file_index(eng)
     eng.source_split = "fresh_test"
     assert len(Engine._file_index(eng)) == 1
+
+
+def _day(root, day, split="fresh_test"):
+    d = root / "schedules" / f"service_date={day}"
+    d.mkdir(parents=True)
+    pq.write_table(pa.table({"rid": [day], "split": [split]}), d / "a.parquet")
+
+
+def test_a_retrain_reads_the_used_days_and_nothing_after_them(gate):
+    for day in ("2026-12-21", "2026-12-22", "2026-12-25"):
+        _day(gate, day)
+    with pytest.raises(PermissionError, match="comes first"):
+        P.reading_split("fresh_test", "retrain").__enter__()
+    (gate / "scored.json").write_text("{}")
+    days = [date(2026, 12, d) for d in (21, 22, 25)]
+    con = duckdb.connect()
+    with P.reading_split("fresh_test", "retrain"):
+        assert P.closed_days(days, "fresh_test") == days[1:]
+        for wanted in (None, days):
+            got = P.train_pool_table(gate, "schedules", service_dates=wanted)
+            assert got["rid"].to_pylist() == ["2026-12-21"]
+        assert P.train_pool_view(con, gate, "v", "schedules", ["rid"], days)
+        assert con.execute("SELECT rid FROM v").fetchall() == [("2026-12-21",)]
+        assert not P.train_pool_view(con, gate, "w", "schedules", ["rid"], days[1:])
+    assert (P._ACTIVE_SPLIT, P._LAST_DAY) == ("train_pool", None)
+    assert P.closed_days(days, "train_pool") == days
+
+
+def test_the_days_after_the_used_ones_open_for_nothing(gate):
+    (gate / "freeze.json").write_text(json.dumps(FROZEN))
+    (gate / "scored.json").write_text("{}")
+    with pytest.raises(PermissionError, match="already"):
+        P.reading_split("fresh_test", "final_test").__enter__()

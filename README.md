@@ -112,6 +112,12 @@ Results on the validation days 2026-09-25 to 2026-10-08 (run c9049591, `reports/
 - The first train's 80% range held 0.800 of arrivals, and between 0.780 and 0.815 at each station. Each station's range is sized from its previous seven days. That method was chosen on these same days.
 - At BHM, MAN and BRI it is about level with the older connection model: 0.0225 against 0.0222, a difference that could be chance.
 
+The site also does three things for a whole journey. The numbers are from validation days, not the final test:
+
+- It warns when a train's vehicle is running too late on its previous trip, even while the feed still shows it on time. An hour before departure, 46% of 914 warned trains left 5 or more minutes late, against 4% of the others. It catches about 6% of late starts (`reports/passenger/turns.json`).
+- It finds the latest journey that is there by a given time with the chance asked for. Picks asked to be 90% sure were in time 90% and 96% of the time on two pairs of days (`reports/passenger/trips.json`, `trips_2026-09-25.json`).
+- It follows a journey and says when the plan should change. In 1,046 replayed journeys it suggested a quicker way 34 times, and 31 of those arrived sooner (`reports/passenger/following.json`). The page has to stay open.
+
 `scripts/passenger_upkeep.py` scores the served model day by day, lists what needs a person, promotes a new model only when it is clearly better than the current one, and goes back one step when asked.
 
 ## C# serving layer

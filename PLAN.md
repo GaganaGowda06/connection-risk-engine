@@ -147,3 +147,19 @@ Final test script, built and rehearsed on open days (scripts/passenger_final.py,
 Rehearsal evidence: on five full validation days the change answers equal the stored ones with no difference; 5,856 arrival forecasts equal the earlier Stage 4 path with no difference; days parsed again from raw files split over two folders give identical rows. In a throwaway copy with two open days relabelled as locked, the real `run` was killed half way, resumed, finished, and refused to run again. Numbers on a mix of full and daytime validation days with gaps: reports/passenger/final_rehearsal.json (not a result: those days set the models up).
 Known limits: the first locked day (2026-10-26) does not see reports from the night before, which changed the arrival error by 0.0006 minutes in the rehearsal. The freshness guard is not scored, because every scored day is complete. With only three days, GOAL test 4 failed at 60 minutes in one rehearsal (CI -0.019 to 0.002), so it is the test closest to failing. Expected run: about 45 minutes and 5 GB.
 The run followed on the owner's go.
+
+### Stage 13: retrain, and the next final test - RETRAIN DONE 2026-12-24, TEST WAITING FOR DATA
+Retrain: `scripts/passenger_build_pairs.py --used`, then `scripts/passenger_fit.py --used`. With 22 more days (2026-10-26 to 2026-12-07) the change model was not better on the 10 used days kept out (Brier 0.04652 against 0.04635), so the site still serves c9049591. Rule and numbers are in DECISIONS.md.
+Next final test: every complete day after 2026-12-21, Christmas week, weekends and bank holidays included, with holidays, weekends and weekdays reported beside the headline. Those days are closed in code. Needs: the new archive days on disk (nothing is downloaded without my go), a second freeze and gate, and the headline fixed before the freeze.
+
+### Stage 14: whole-journey help on the passenger site - BUILT 2026-12-24
+Built: when the whole journey ends with a missed change counted in; stay or switch; what to take under a cancelled train and whether the ticket is good on it; how often a change worked on past days; a claim ready to copy; typed questions answered from the train data. Build with `scripts/passenger_past.py` (about 40 s), check with `scripts/passenger_check_journeys.py`.
+Evidence, one validation day, so not a final result (reports/passenger/journeys.json): 1,926 journeys with a change, 0.922 there by the time given as 9 in 10, mean error 7.79 minutes against 9.06 when a missed change is ignored.
+Limits: past reliability counts days on disk since 2026-07-27, and only at the 20 change stations. Only Avanti's Delay Repay rules are read. The ranges are wider than 8 in 10. A demo with made-up trains shows no past days.
+Next: last train warning, walking pace, journey alerts, the other companies' Delay Repay rules.
+
+### Stage 15: early warning, be there by, follow a journey - BUILT 2026-12-25
+Built: a warning when the vehicle for a train will be back too late from its previous trip, before the feed shows a delay (`turns.py`); the latest journey that still gets there by a time with the chance asked for (`/api/by`); a followed journey that moves along with the passenger and says once when the plan should change (`/api/watch`, both in `planner.py`). Fit with `scripts/passenger_turns.py`, check with `scripts/passenger_check_trips.py`. The board must be rebuilt once for the vehicle links.
+Evidence, all on validation days, so not a final result: DECISIONS.md, 2026-12-25.
+Limits: the warning catches about 1 late start in 18 an hour before departure. Following works while the page is open; messages to a closed phone need hosting. The planner's stated chances run high on disrupted days, so the page shows bands. A demo with made-up trains has no vehicle links, so it never warns.
+Next: live feed and hosting; last way home; the change model does not use the vehicle link yet.

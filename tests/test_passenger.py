@@ -261,7 +261,8 @@ def test_the_forecast_is_the_newest_one_known_and_says_why_when_absent(client):
     def pred(at, rid=OUT):
         return client(at).get(f"/api/train/{rid}").json()["prediction"]
 
-    assert "first forecast" in pred("08:44")["why_none"]
+    # before the model speaks, the range comes from the live time and past days
+    assert pred("08:44")["items"][0]["likely"].startswith("2026-10-08T11:4")
     assert pred("08:45")["items"][0]["likely"] == "2026-10-08T11:41:00+01:00"
     assert pred("09:05")["items"][0]["range80"] == [
         "2026-10-08T11:42:00+01:00",
@@ -270,10 +271,12 @@ def test_the_forecast_is_the_newest_one_known_and_says_why_when_absent(client):
     assert pred("09:10") == {"items": [], "why_none": "The train is cancelled."}
 
 
-def test_an_uncovered_route_says_so(client, monkeypatch):
+def test_a_route_without_a_model_gets_a_range_from_past_days(client, monkeypatch):
     monkeypatch.setattr(A, "modelled_routes", lambda: frozenset({("KGX", "LDS")}))
     p = client("08:05").get(f"/api/train/{IN}").json()["prediction"]
-    assert p["items"] == [] and "not covered" in p["why_none"]
+    assert [x["destination"] for x in p["items"]] == ["MAN"] and p["why_none"] is None
+    lo, hi = p["items"][0]["range80"]
+    assert lo <= p["items"][0]["likely"] <= hi
 
 
 def test_the_change_answer_follows_the_clock(client, monkeypatch):

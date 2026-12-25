@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Fit the passenger change model (config/passenger.yaml) and compare it with the frozen one.
 
-    uv run python scripts/passenger_fit.py
+    uv run python scripts/passenger_fit.py [--used]
 
 Fitted and calibrated on train days alone, without the held-out service groups and stations. Every
 number here is on validation days: all of them, then pairs where both trains' service groups were
-held out, then the held-out stations. Logged to MLflow (experiment passenger_change).
+held out, then the held-out stations. --used adds the used_train days (the final test has used them)
+to the fit; promotion then compares the models on the used_check days. Logged to MLflow
+(experiment passenger_change).
 Nothing is served until scripts/passenger_upkeep.py promotes the run.
 """
 
+import argparse
 import json
 from pathlib import Path
 
@@ -54,9 +57,17 @@ def cell(df: pd.DataFrame, p: np.ndarray, bar: np.ndarray) -> dict:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--used", action="store_true")
+    used = ap.parse_args().used
     head, dirty = git_state()
     cfg = B.load_config(CONFIG)
     tr, va = load("train", cfg), load("validation", cfg)
+    if used:
+        tr = pd.concat([tr, load("used_train", cfg)], ignore_index=True)
+        if tr["ssd"].max() > "2026-12-07":
+            raise RuntimeError("a check day reached the fit")
+    used_days = sorted(d for d in tr["ssd"].unique() if d >= "2026-10-26")
     seen = lambda d: d[~d.held_group & ~d.held_hub].reset_index(drop=True)  # noqa: E731
     tr_ok = seen(tr)
     print("rows", len(tr_ok), len(va), flush=True)
@@ -109,13 +120,14 @@ def main() -> None:
     with mlflow.start_run(run_name=f"passenger-{head}") as run:
         mlflow.set_tags({"git_head": head, "git_dirty": str(dirty), "test_scored": "False"})
         mlflow.log_params({"train_rows": len(tr_ok), "validation_rows": len(va)})
+        mlflow.log_param("used_days", len(used_days))
         mlflow.log_param("hubs", ",".join(cfg["hubs"]))
         mlflow.log_param("held_hubs", ",".join(cfg["held_hubs"]))
         for k in ("new_brier", "frozen_brier"):
             mlflow.log_metric(k, res["against_frozen_model"][k])
         run_id = run.info.run_id
     joblib.dump(
-        {"model": model, "bar": bar, "config": cfg, "width": width},
+        {"model": model, "bar": bar, "config": cfg, "width": width, "used_days": used_days},
         U.MODELS / f"{run_id}.joblib",
         compress=3,
     )
@@ -134,7 +146,14 @@ def main() -> None:
         ]
     ].to_parquet(U.MODELS / f"{run_id}_validation.parquet", index=False)
     ranges = U.refresh_widths(run_id)
-    out = {"run_id": run_id, "git_head": head, "git_dirty": dirty, **res, "arrival_range80": ranges}
+    out = {
+        "run_id": run_id,
+        "git_head": head,
+        "git_dirty": dirty,
+        "used_days": used_days,
+        **res,
+        "arrival_range80": ranges,
+    }
     U.write_json(U.MODELS / run_id / "model.json", out)
     print(json.dumps(out, indent=1, default=float))
 

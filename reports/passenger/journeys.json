@@ -1,0 +1,22 @@
+{
+ "day": "2026-10-08",
+ "journeys_with_a_change": 1926,
+ "error_min": 7.79,
+ "error_ignoring_missed_changes_min": 9.06,
+ "there_by_the_9_in_10_time": 0.9221,
+ "inside_range": 0.8614,
+ "late_15": {
+  "said": 0.1662,
+  "happened": 0.1729
+ },
+ "switch": {
+  "n": 142,
+  "sooner": 0.9296,
+  "later": 0.0493,
+  "median_min_saved": 48.0
+ },
+ "stay": {
+  "n": 2522,
+  "another_was_5_min_sooner": 0.0595
+ }
+}
