@@ -18,13 +18,13 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import Path as UrlPath
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from rail_risk.config import load_routes
 from rail_risk.ingest.mct import MCT_FILE, load_mct_table, mct_lookup
@@ -318,6 +318,7 @@ def public_train(t: dict) -> dict:
         "rid": t["rid"],
         "operator_code": t["toc"],
         "operator": operator(t["toc"]),
+        "number": t["headcode"],
         "cancelled": all(gone),
         "part_cancelled": any(gone) and not all(gone),
         "why": G.why(t),
@@ -433,21 +434,21 @@ def how_to_change(legs: list[dict], say) -> str | None:
     return ", then ".join(parts) or None
 
 
-def plan_day(o: str, d: str, on: date) -> list[dict]:
+def plan_day(o: str, d: str, on: date, way: str | None = None) -> list[dict]:
     """Every journey of a day to come. A page asks for the same day again and again."""
     t = timetable()
-    return _plan_day(o, d, on, TIMETABLE.stat().st_mtime_ns, t)
+    return _plan_day(o, d, on, TIMETABLE.stat().st_mtime_ns, t, way)
 
 
 _days_planned: dict = {}
 
 
-def _plan_day(o: str, d: str, on: date, made: int, t: TT.Timetable) -> list[dict]:
-    key = (o, d, on, made)
+def _plan_day(o: str, d: str, on: date, made: int, t: TT.Timetable, way: str | None) -> list[dict]:  # fmt: skip
+    key = (o, d, on, made, way)
     if key not in _days_planned:
         if len(_days_planned) > 300:
             _days_planned.clear()
-        _days_planned[key] = t.plan(o, d, on, 0, 28 * 60, _time_to_change)
+        _days_planned[key] = t.plan(o, d, on, 0, 28 * 60, _time_to_change, way)
     return _days_planned[key]
 
 
@@ -467,7 +468,7 @@ def show_leg(x: dict, at) -> dict:
     return {
         "from": {"crs": x["from"], "name": say(x["from"])}, "to": {"crs": x["to"], "name": say(x["to"])},
         "departure": at(x["dep"]), "arrival": at(x["arr"]), "platform": x["plat"],
-        "operator": x["toc"] and operator(x["toc"]), "bus": x["bus"], "how": x["how"], "rid": x.get("rid"),
+        "operator": x["toc"] and operator(x["toc"]), "toc": x["toc"], "number": None if x["bus"] else x.get("hc"), "bus": x["bus"], "how": x["how"], "rid": x.get("rid"),
     }  # fmt: skip
 
 
@@ -506,6 +507,20 @@ def _minutes(text: str) -> int:
     return int(text[:2]) * 60 + int(text[3:])
 
 
+WAY = r"^(via|avoid)-[A-Z]{3}$"  # through a station, or away from it
+
+
+def way_asked(way: str | None, o: str, d: str) -> str | None:
+    if not way:
+        return None
+    crs = way.split("-")[1]
+    if crs in (o, d):
+        raise HTTPException(422, "Choose a station other than the start and the end.")
+    if board().station_name(crs) is None:
+        raise HTTPException(422, "We don't know that station.")
+    return way
+
+
 @app.get("/api/ahead")
 def ahead(
     on: date,
@@ -514,6 +529,7 @@ def ahead(
     at: str = Query("06:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$"),
     by: str | None = Query(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$"),
     direct: bool = False,
+    way: str | None = Query(None, pattern=WAY),
 ) -> dict:
     """Journeys on a day to come, by the timetable. With `by`, the last ones that get there by
     then, latest first. No live times and no chances."""
@@ -524,7 +540,8 @@ def ahead(
     o, d = stations_asked(origin, dest)
     if not days["first"] <= str(on) <= days["last"]:
         raise HTTPException(422, "We only have trains for the next 12 weeks. Choose another day.")
-    all_day = plan_day(o, d, on)
+    way = way_asked(way, o, d)
+    all_day = plan_day(o, d, on, way)
     end = _minutes(by) if by else None
     if by:
         found = sorted(
@@ -538,21 +555,23 @@ def ahead(
     most = 6 if by else 12
     return {
         "from": {"crs": o, "name": board().station_name(o)}, "to": {"crs": d, "name": board().station_name(d)},
-        "on": str(on), "at": at, "by": by, "direct": direct is True, "made": days["made"], "journeys": [show_plan(on, j, end, True) for j in found[:most]], "more": len(found) > most,
+        "on": str(on), "at": at, "by": by, "direct": direct is True, "way": way and {"kind": way.split("-")[0], "crs": way[-3:], "name": board().station_name(way[-3:])}, "made": days["made"], "journeys": [show_plan(on, j, end, True) for j in found[:most]], "more": len(found) > most,
         "first": TT.clock(on, all_day[0]["dep"]) if all_day else None, "last": TT.clock(on, all_day[-1]["dep"]) if all_day else None,
-        "next_day": None if all_day else next_day_with_trains(o, d, on, days["last"]),
+        "next_day": None if all_day or way else next_day_with_trains(o, d, on, days["last"]),
         "old": (datetime.fromtimestamp(now, LONDON).date() - date.fromisoformat(days["made"])).days > OLD_TIMETABLE_DAYS,
         "fastest_min": min((j["arr"] - j["dep"] for j in all_day), default=None), "freshness": freshness(now),
     }  # fmt: skip
 
 
-def one_plan(origin: str, dest: str, on: date, ident: str) -> tuple[str, str, dict]:
+def one_plan(
+    origin: str, dest: str, on: date, ident: str, way: str | None = None
+) -> tuple[str, str, dict]:
     if ahead_days(clock().now()) is None:
         raise HTTPException(503, "Trains for other days aren't loaded here.")
     o, d = stations_asked(origin, dest)
     if not timetable().covers(on):
         raise HTTPException(422, "We only have trains for the next 12 weeks. Choose another day.")
-    j = next((j for j in plan_day(o, d, on) if plan_id(j) == ident), None)
+    j = next((j for j in plan_day(o, d, on, way) if plan_id(j) == ident), None)
     if j is None:
         raise HTTPException(404, "That journey isn't in the timetable any more. Search again.")
     return o, d, j
@@ -567,10 +586,11 @@ def ahead_journey(
     ident: str = Query(alias="id", pattern=PLAN_ID),
     origin: str = Query(alias="from", pattern=CRS),
     dest: str = Query(alias="to", pattern=CRS),
+    way: str | None = Query(None, pattern=WAY),
 ) -> dict:
     """One journey of a day to come: every stop of each train, and how each train usually does."""
     now = clock().now()
-    o, d, j = one_plan(origin, dest, on, ident)
+    o, d, j = one_plan(origin, dest, on, ident, way)
     out = show_plan(on, j, None, True, True)
     say = lambda crs: board().station_name(crs) or crs  # noqa: E731
     for x, leg, then in zip(j["legs"], out["legs"], [*j["legs"][1:], None], strict=True):
@@ -591,9 +611,10 @@ def ahead_calendar(
     ident: str = Query(alias="id", pattern=PLAN_ID),
     origin: str = Query(alias="from", pattern=CRS),
     dest: str = Query(alias="to", pattern=CRS),
+    way: str | None = Query(None, pattern=WAY),
 ) -> Response:
     """The journey as a calendar entry, for any phone or computer."""
-    o, d, j = one_plan(origin, dest, on, ident)
+    o, d, j = one_plan(origin, dest, on, ident, way)
     p = show_plan(on, j)
     utc = lambda t: datetime.fromisoformat(t).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")  # noqa: E731
     clean = lambda t: re.sub(r"([\\,;])", r"\\\1", t)  # noqa: E731
@@ -780,6 +801,7 @@ def trains(
                 "rid": t["rid"],
                 "operator_code": t["toc"],
                 "operator": operator(t["toc"]),
+                "number": t["headcode"],
                 "destination": t["calls"][-1]["name"] or t["calls"][-1]["tpl"],
                 "departure": stop_state(a, "dep"),
                 "arrival": stop_state(z, "arr"),
@@ -1050,6 +1072,7 @@ def change(
             {
                 "rid": c.z["rid"],
                 "operator": operator(c.z["toc"]),
+                "number": c.z["headcode"],
                 "departure": g["outbound"],
                 "arrival": stop_state(c.finish, "arr"),
                 "chance_of_making_it": g["chance_of_making_it"],
@@ -1575,7 +1598,7 @@ def claim(
         "planned_arrival": iso(plan), "actual_arrival": iso(act), "late_min": late,
         "counted_on": how, "cancelled": me["cancelled"],
         "p_15_late": None if act is not None or not me["trip"] else trip_out(me["trip"], plan)["p_15_late"],
-        "trains": [{"operator": operator(t["toc"]), "headcode": t["headcode"]} for t in trains],
+        "trains": [{"operator": operator(t["toc"]), "toc": t["toc"], "headcode": t["headcode"]} for t in trains],
         "rule": J.claim_rule(toc, operator(toc), late), "freshness": freshness(now),
     }  # fmt: skip
 
@@ -1591,12 +1614,23 @@ class Page(BaseModel):
 class Ticket(BaseModel):
     """A demo ticket, sent from the browser that keeps it."""
 
-    mine: str = Field(pattern=RID_OR_CHANGE)
+    mine: str | None = Field(None, pattern=RID_OR_CHANGE)  # none: a way back, no train chosen
     origin: str = Field(alias="from", pattern=CRS)
     dest: str = Field(alias="to", pattern=CRS)
-    dep: str = Field(pattern=r"^\d{2}:\d{2}$")
+    dep: str | None = Field(None, pattern=r"^\d{2}:\d{2}$")
     type: Literal["single", "return"]
     price: float | None = Field(None, gt=0, le=2000)
+    ref: str | None = Field(None, pattern=r"^[A-Z0-9]{6}$")
+    part: Literal["out", "back"] | None = None
+    current: bool = False  # the one being used now, or next
+    opens: date | None = None
+    until: date | None = None
+
+    @model_validator(mode="after")
+    def train_or_days(self):
+        if (self.mine and self.dep) or (self.opens and self.until and not self.mine):
+            return self
+        raise ValueError("A ticket has a train, or the days it is good for.")
 
 
 class Question(BaseModel):
@@ -1623,8 +1657,79 @@ def ask(q: Question) -> dict:
     page = q.page.model_dump(by_alias=True)
     page = {k: v.upper() if v else None for k, v in page.items()}
     tickets = [t.model_dump(by_alias=True) for t in q.tickets]
-    tickets = [{**t, **{k: t[k].upper() for k in ("mine", "from", "to")}} for t in tickets]
+    tickets = [{**t, **{k: t[k] and t[k].upper() for k in ("mine", "from", "to")}} for t in tickets]
     return K.answer(sys.modules[__name__], q.text, page, tickets, q.again, q.after)
+
+
+# ---- a demo ticket on the day
+
+LEG = r"^\d{15}\.[A-Za-z]{3}\.[A-Za-z]{3}$"
+SAME_TRAIN_S = 600  # a train booked weeks ahead can be moved a few minutes
+
+
+@app.get("/api/ticket")
+def ticket(leg: Annotated[list[str], Query(min_length=1, max_length=8)]) -> dict:
+    """Where each train or bus of a ticket is now, with the stops between getting on and off."""
+    now, out = clock().now(), []
+    for text in leg:
+        if not re.fullmatch(LEG, text):
+            raise HTTPException(422, "Something in that link isn't right. Start a new search.")
+        rid, a, z = text.upper().split(".")
+        t = known_train(rid, now)
+        calls = [c for c in board().bus(rid, now) if c["crs"]] if t is None else t["calls"]
+        i = next((k for k, c in enumerate(calls) if c["crs"] == a and c["dep"] is not None), None)
+        j = next((k for k, c in enumerate(calls) if i is not None and k > i and c["crs"] == z and c["arr"] is not None), None)  # fmt: skip
+        if j is None:
+            raise HTTPException(404, "One of the trains is not known at this time.")
+        name = lambda c: board().station_name(c["crs"]) if c["crs"] else c["name"] or c["tpl"]  # noqa: E731,E501  # fmt: skip
+        base = {"rid": rid, "from": {"crs": a, "name": name(calls[i])}, "to": {"crs": z, "name": name(calls[j])}, "bus": t is None, "how": None}  # fmt: skip
+        if t is None:  # a bus sends no live times
+            side = lambda c, ev: None if c[ev] is None else {"planned": iso(c[ev]), "expected": None, "actual": None, "late_min": None, "status": "cancelled" if c["cancelled"] else "scheduled", "platform": None}  # noqa: E731,E501  # fmt: skip
+            toc, why, coaches, number = calls[0]["toc"], None, None, None
+        else:
+            side = lambda c, ev: None if c[ev] is None else stop_state(c, ev)  # noqa: E731
+            toc, why, coaches, number = t["toc"], G.why(t), calls[i]["coaches"], t["headcode"]
+        gone = bool(calls[i]["cancelled"] or calls[j]["cancelled"])
+        out.append({
+            **base, "toc": toc, "operator": operator(toc), "number": number, "why": why, "cancelled": gone, "coaches": coaches, "headed": name(calls[-1]),
+            "departure": side(calls[i], "dep"), "arrival": side(calls[j], "arr"),
+            "stops": [{"name": name(c), "arrival": side(c, "arr"), "departure": side(c, "dep")} for c in calls[i : j + 1]],
+        })  # fmt: skip
+    return {"legs": out, "freshness": freshness(now)}
+
+
+@app.get("/api/ticket/find")
+def ticket_find(
+    dep: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}"),
+    origin: str = Query(alias="from", pattern=CRS),
+    dest: str = Query(alias="to", pattern=CRS),
+    is_bus: bool = Query(False, alias="bus"),
+) -> dict:
+    """The real train behind one that was booked on an earlier day, once that day is loaded."""
+    now = clock().now()
+    o, d = stations_asked(origin, dest)
+    at = uk_time(dep[:16])
+    lo, hi = at - SAME_TRAIN_S, at + SAME_TRAIN_S
+    if is_bus:
+        found = [(abs(x["dep"] - at), x["rid"]) for x in board().buses(o, d, lo, hi, now)]
+    else:
+        found = []
+        for rid in board().candidates(o, "dep", lo, hi, now, dest=d):
+            calls = (known_train(rid, now) or {"calls": []})["calls"]
+            a = next((c for c in calls if c["crs"] == o and c["dep"] is not None), None)
+            if a and any(c["crs"] == d and c["arr"] is not None and c["seq"] > a["seq"] for c in calls):  # fmt: skip
+                found.append((abs(a["dep"] - at), rid))
+    row = board().con.execute("SELECT v FROM meta WHERE k = 'board'").fetchone()
+    loaded = dep[:10] in json.loads(row[0])["days"]
+    return {"rid": min(found)[1] if found else None, "loaded": loaded}
+
+
+@app.get("/api/refund-rule")
+def refund_rule(
+    toc: str = Query(pattern=r"^[A-Za-z]{2}$"), late: int | None = Query(None, ge=0, le=1440)
+) -> dict:
+    """What a company's own rules pay for a delay of this length."""
+    return J.claim_rule(toc.upper(), operator(toc.upper()), late)
 
 
 @app.get("/api/ran-late")

@@ -171,7 +171,7 @@ def add(app: FastAPI, A) -> None:
             i = t["calls"].index(c)
             path = t["calls"][i + 1 :] if kind == "dep" else t["calls"][:i]
             out.append({
-                "rid": rid, "operator": A.operator(t["toc"]), "stop": A.stop_state(c, kind),
+                "rid": rid, "operator": A.operator(t["toc"]), "number": t["headcode"], "stop": A.stop_state(c, kind),
                 "other_end": {"crs": other["crs"], "name": other["name"] or other["tpl"]},
                 "coaches": c["coaches"], "why": why(t),
                 "via": [x["name"] for x in path if x["name"] and not x["cancelled"]],

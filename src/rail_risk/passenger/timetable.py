@@ -184,6 +184,22 @@ class Timetable:
             )
         ]
 
+    def _through(self, found: list[dict], o: str, d: str, way: str | None) -> list[dict]:
+        if not way:
+            return found
+        want, crs = way.split("-")
+        at: dict[tuple, bool] = {}
+
+        def calls(x: dict) -> bool:
+            if x["how"]:
+                return crs in (x["from"], x["to"])
+            part = (x["key"], x["from"], x["dep"], x["to"], x["arr"])
+            if part not in at:
+                at[part] = any(c["ridden"] and c["crs"] == crs for c in self.stops(x))
+            return at[part]
+
+        return [j for j in found if any(calls(x) for x in j["legs"]) == (want == "via")]
+
     def stops(self, x: dict) -> list[dict]:
         """Every stop of the train of one part of a journey, and which of them are ridden."""
         path = self._path(x["key"])
@@ -199,9 +215,10 @@ class Timetable:
         )
         return [r[:5] for r in rows if r[5][on.weekday()] == "1"]
 
-    def plan(self, o: str, d: str, on: date, lo: int, hi: int, needed) -> list[dict]:
+    def plan(self, o: str, d: str, on: date, lo: int, hi: int, needed, way: str | None = None) -> list[dict]:  # fmt: skip
         """Journeys leaving between `lo` and `hi`. `needed(station, toc, toc)` is the time a change
-        takes, or None where it isn't known, and then no change is offered there."""
+        takes, or None where it isn't known, and then no change is offered there. `way` keeps to
+        journeys through a station ("via-RUG") or away from it ("avoid-RUG")."""
 
         def leg(x, a, z, dep, arr, pa, pz) -> dict:
             return {"from": a, "to": z, "dep": dep, "arr": arr, "plat": pa, "to_plat": pz, "toc": x[5], "bus": bool(x[6]), "how": None, "hc": x[7], "key": x[0]}  # fmt: skip
@@ -343,7 +360,7 @@ class Timetable:
                         best = (rank, [y for y in (first, foot, *row[4]) if y])
             if best:
                 found.append({"dep": x[3], "arr": best[0][0], "legs": best[1]})
-        return tidy(found)
+        return tidy(self._through(found, o, d, way))
 
 
 def tidy(found: list[dict]) -> list[dict]:

@@ -88,6 +88,10 @@ CITY = {"birmingham": "BHM", "new street": "BHM", "manchester": "MAN", "piccadil
 LONDON_WHICH = (
     "London has several main stations. Which one: Euston, Kings Cross, Paddington, or another?"
 )
+# the way back on a return ticket
+BACK = r"\b(back|home|homeward|return|returning)\b(?! (my |the )?money)"
+GOOD_FOR = r"\bvalid|expire|run(s)? out|\buntil\b|\bhow long\b.*\b(good|got|have|last|use)|\b(which|what|any) (trains?|days?)\b.*\b(can|could|use|take|get|good)\b|\bwhen can i\b"
+NUMBER = r"\b\d[a-z]\d\d\b"
 CANT_SEE = "I can't see your booking, seat or payment. The company you bought the ticket from can: look for its email, or its app."
 
 
@@ -100,6 +104,8 @@ class Question:
     clock: str | None = None  # HH:MM
     second: bool = False
     unsure: str | None = None
+    half: bool = False  # "7:15", which could be morning or evening
+    number: str | None = None  # a train number, like 1A17
     text: str = field(default="", repr=False)
 
 
@@ -146,6 +152,11 @@ def read(text: str, stations: list[dict]) -> Question:
             found.append((m.start(), crs))
             rest = rest[: m.start()] + "#" * len(name) + rest[m.end() :]
     q = Question(None, clock=_clock(low), text=low)
+    q.half = bool(q.clock) and bool(
+        re.search(r"(?<![\d:.])([1-9]|1[0-2])[:.][0-5]\d(?!\d|\s*(am|pm))", low)
+    )
+    m = re.search(NUMBER, low)
+    q.number = m and m[0].upper()
     for at, crs in sorted(found):
         way = re.search(WAY, low[:at])
         way = way["way"] if way else None
@@ -197,9 +208,17 @@ def _name(call: dict) -> str:
     return call["name"] or call["tpl"]
 
 
+def _ends(t: dict) -> tuple[dict, dict]:
+    """Its first and last stops that have a proper name; a few places are only codes to us."""
+    named = [c for c in t["calls"] if c["name"]]
+    return (named[0], named[-1]) if len(named) > 1 else (t["calls"][0], t["calls"][-1])
+
+
 def _title(api, t: dict) -> str:
-    a, z = t["calls"][0], t["calls"][-1]
-    return f"the {_hm(a['dep'] or a['arr'])} {api.operator(t['toc'])} train from {_name(a)} to {_name(z)}"
+    a, z = _ends(t)
+    who = api.operator(t["toc"])
+    kind = "service" if who.endswith(("Trains", "Railway")) else "train"
+    return f"the {_hm(a['dep'] or a['arr'])} {who} {kind} from {_name(a)} to {_name(z)}"
 
 
 class Asked:
@@ -219,6 +238,13 @@ class Asked:
         self.hub = part[2] if len(part) == 3 else None
         if q.clock and self.o and not self.trains:
             same = self._at(q.clock)
+            if q.half:  # "7:15" is the one nearest to now
+                hour = (int(q.clock[:2]) + 12) % 24
+                later = f"{hour:02d}{q.clock[2:]}"
+                gap = lambda t: abs(next(c["dep"] for c in t["calls"] if c["crs"] == self.o and c["dep"]) - now)  # noqa: E731,E501  # fmt: skip
+                other = self._at(later)
+                if other and (not same or min(map(gap, other)) < min(map(gap, same))):
+                    same, q.clock = other, later
             self.trains = same if len(same) == 1 else []
             self.many = [x["calls"][-1] for x in same] if len(same) > 1 else []
 
@@ -255,6 +281,38 @@ class Asked:
         a, z = self.trains
         there = next((c for c in a["calls"] if c["crs"] == self.hub and c["arr"]), None)
         return z if self.q.second or (there and there["arr_actual"]) else a
+
+
+def _around(s: Asked, mid: int, half: int) -> list[tuple[dict, dict, dict]]:
+    """Direct trains between the two places planned within `half` seconds of a time."""
+    out = []
+    for rid in s.api.board().candidates(s.o, "dep", mid - half, mid + half, s.now):
+        t = s.api.known_train(rid, s.now)
+        leg = t and s.api.leg_of(t, s.o, s.d, mid - half, mid + half, None)
+        if leg:
+            out.append((t, *leg))
+    return out
+
+
+def _nearest_time(s: Asked) -> list[tuple[dict, dict, dict]]:
+    """The two trains nearest to a time that no train leaves at."""
+    day = datetime.fromtimestamp(s.now, LONDON).date()
+    at = int(datetime.fromisoformat(f"{day}T{s.q.clock}").replace(tzinfo=LONDON).timestamp())
+    times = [at, at + 43200] if s.q.half else [at]
+    if len(times) > 1:  # "7:15" is more likely the one still to come
+        times = [t for t in times if t > s.now - 1800] or times
+    rows = [(abs(x[1]["dep"] - m), x) for m in times[:1] for x in _around(s, m, 2400)]
+    near = [x for _, x in sorted(rows, key=lambda r: r[0])[:2]]
+    return sorted(near, key=lambda x: x[1]["dep"])
+
+
+def _gets_in(api, ticket: dict, now: int) -> int | None:
+    """When a ticket's journey should end, while it is still to end."""
+    t = api.known_train(ticket["mine"].split("-")[-2 if "-" in ticket["mine"] else 0], now)
+    c = t and next((c for c in t["calls"] if c["crs"] == ticket["to"] and c["arr"]), None)
+    if not c or c["cancelled"] or c["arr_actual"] is not None:
+        return None
+    return api.best(c, "arr")
 
 
 def _where(s: Asked, t: dict) -> str:
@@ -379,7 +437,94 @@ NEEDS_TRAIN = "Which train? Tell me the stations and time, like \u201cthe 09:20 
 NO_IDEA = "I can't answer that one. I can tell you where a train is, when it will arrive, whether you'll make a change, what else you could catch, and how to claim for a delay."
 
 
+def _span(t: dict) -> tuple[int, int]:
+    """When a train sets off and finishes, by the timetable."""
+    a, z = t["calls"][0], t["calls"][-1]
+    return a["dep"] or a["arr"], z["arr"] or z["dep"]
+
+
+def _numbered(api, number: str, now: int) -> list[dict]:
+    """The trains with a number, those running now first and then the nearest in time."""
+    today = datetime.fromtimestamp(now, LONDON).date()
+    days = [f"{today - timedelta(days=k):%Y%m%d}" for k in (0, 1)]
+    found = [api.known_train(r, now) for r in api.board().numbered(number, days, now)]
+    found = [t for t in found if t and t["headcode"] == number and sum(bool(c["crs"]) for c in t["calls"]) > 1]  # fmt: skip
+    # yesterday's only count while they are still out
+    found = [t for t in found if t["rid"][:8] == days[0] or _span(t)[1] > now - 3600]
+    away = lambda t: max(_span(t)[0] - now, now - _span(t)[1], 0)  # noqa: E731
+    return sorted(found, key=lambda t: (away(t), _span(t)[0], t["rid"]))
+
+
+def _numbered_name(t: dict) -> str:
+    a, z = _ends(t)
+    return f"{t['headcode']}, {_hm(a['dep'] or a['arr'])} from {_name(a)} to {_name(z)}"
+
+
+def _which(api, q: Question, page: dict, tickets: list[dict], now: int) -> list[dict]:
+    """The train a number means: one picked from a list, on a ticket, or between the places named."""
+    found = _numbered(api, q.number, now)
+    said = [t for t in found if _numbered_name(t).lower() == q.text]
+    mine = {r for x in (*tickets, page) for r in (x.get("mine") or "").upper().split("-")}
+    if said or len(found) < 2:
+        return said or found
+    for o, d in ((q.origin, q.dest or q.place), (page.get("from"), page.get("to"))):
+        if not (o or d):
+            continue
+        fits = []
+        for t in found:
+            at = [c["crs"] for c in t["calls"]]
+            i = at.index(o) if o in at else None
+            if (not o or i is not None) and (not d or d in at[(i or 0) :]):
+                fits.append(t)
+        if q.clock and fits:
+            fits = [t for t in fits if any(c["dep"] and _hm(c["dep"]) == q.clock for c in t["calls"])] or fits  # fmt: skip
+        if len(fits) == 1 or (fits and (q.origin or q.dest or q.place)):
+            return fits
+    return [t for t in found if t["rid"] in mine][:1] or found
+
+
+def _day(d: date) -> str:
+    return f"{d:%A} {d.day} {d:%B}"
+
+
+def _way_back(q: Question, page: dict, tickets: list[dict], today: date) -> dict | None:
+    """The return ticket with no train chosen yet that a question is about, if it is about one."""
+    opens = [t for t in tickets if not t["mine"]]
+    trains = [t for t in tickets if t["mine"]]
+    if not opens or q.number or (q.about == "claim" and not q.clock):
+        return None
+    ref = _by_ref(q, tickets)
+    if ref:
+        opens = [t for t in opens if t["ref"] == ref]
+        if not opens or (any(t["ref"] == ref for t in trains) and not re.search(BACK, q.text)):
+            return None
+        return opens[0]
+    named = {x for x in (q.origin, q.dest, q.place) if x}
+    fits = [t for t in opens if named <= {t["from"], t["to"]} and q.origin in (None, t["from"])]
+    fits.sort(key=lambda t: (not t["opens"] <= today <= t["until"], t["until"]))
+    if not fits:
+        return None
+    if re.search(BACK, q.text) and not any(t["part"] == "back" for t in trains):
+        return fits[0]
+    on_page = page.get("mine") or any(t["dep"] == q.clock for t in trains)
+    if q.clock and not q.origin and not on_page:
+        return fits[0]
+    here = page.get("from") == fits[0]["from"] and page.get("to") == fits[0]["to"]
+    asks = q.about in ("where", "arrive", "why", "platform", "cancelled", "switch", "next") or re.search(GOOD_FOR, q.text)  # fmt: skip
+    return fits[0] if asks and not page.get("mine") and (not trains or here) else None
+
+
+def _by_ref(q: Question, tickets: list[dict]) -> str | None:
+    words = set(re.findall(r"[a-z0-9]{6}", q.text))
+    return next((t["ref"] for t in tickets if t.get("ref") and t["ref"].lower() in words), None)
+
+
 def _ticket_name(api, t: dict) -> str:
+    if not t["mine"]:
+        ends = f"from {api.board().station_name(t['from'])} to {api.board().station_name(t['to'])}"
+        if t["opens"] == t["until"]:
+            return f"the way back {ends} on {_day(t['until'])}"
+        return f"the open return {ends}, good until {_day(t['until'])}"
     return f"the {t['dep']} from {api.board().station_name(t['from'])} to {api.board().station_name(t['to'])}"
 
 
@@ -402,7 +547,7 @@ def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
     if not days or not days["first"] <= str(on) <= days["last"]:
         return f"I don't have the trains for {day}.", None
     by = q.clock if q.clock and re.search(r"\b(by|before)\s+(about |around )?\d", q.text) else None
-    r = api.ahead(origin=s.o, dest=s.d, on=on, at=q.clock or "00:00", by=by)
+    r = api.ahead(origin=s.o, dest=s.d, on=on, at=q.clock or "00:00", by=by, way=None)
     link = {"text": "See that day", "href": f"#/ahead?from={s.o}&to={s.d}&on={on}"}
     names = f"{r['from']['name']} to {r['to']['name']}"
     if r["first"] is None:
@@ -434,7 +579,7 @@ def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
         every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60)
         return f"The first one from {names} on {day} leaves at {one(every[0])}.{note}", link
     if not q.clock:
-        r = api.ahead(origin=s.o, dest=s.d, on=on, at="06:00", by=None)
+        r = api.ahead(origin=s.o, dest=s.d, on=on, at="06:00", by=None, way=None)
         span = f"From {_hm(r['first'])} to {_hm(r['last'])}. "
         few = r["journeys"][:2]
         return f"Yes, trains run from {names} on {day}. {span}For example: {'; '.join(one(j) for j in few)}.{note}", link  # fmt: skip
@@ -452,9 +597,46 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
     named = {x for x in (q.origin, q.dest, q.place) if x}
     if again in dict(ABOUT) and (q.about is None or (q.about == "next" and named)):
         q.about = again  # the answer to "which ticket?"
-    ticket, many = None, []
-    if tickets and q.about not in (None, "next", "booking"):
+    ticket, many, numbered, told = None, [], None, ""
+    held, today = tickets, datetime.fromtimestamp(now, LONDON).date()
+    way_back = _way_back(q, page, held, today)
+    tickets = [t for t in held if t["mine"]]
+    ref = _by_ref(q, tickets)
+    if ref:
+        tickets = [t for t in tickets if t["ref"] == ref]
+        q.about = "where" if q.about in (None, "booking", "next") else q.about
+    if re.search(BACK, q.text) and q.about != "claim" or ref:
+        side = [t for t in tickets if (t["part"] == "back") == bool(re.search(BACK, q.text))]
+        tickets = side or tickets
+    if q.number:
+        q.about = "where" if q.about in (None, "next", "booking") else q.about
+        same = _which(api, q, page, tickets, now)
+        numbered = same[0] if len(same) == 1 else None
+    if numbered:
+        rid = numbered["rid"]
+        ticket = next((t for t in tickets if rid in t["mine"].upper().split("-")), None)
+        ends = {"from": q.origin, "to": q.dest} if q.origin else {}
+        if ticket and (ticket["mine"].upper() == rid or q.about in ("claim", "change", "switch", "ticket")):  # fmt: skip
+            page = {k: ticket[k] for k in ("mine", "from", "to")}
+        else:
+            ticket, page = None, {"mine": rid, **ends}
+        if q.origin:
+            q.origin = q.dest = None
+        q.clock = None
+    elif q.number:
+        page = {}
+        q.clock = None
+    elif way_back:
+        page = {"mine": None, "from": way_back["from"], "to": way_back["to"]}
+        q.origin = q.dest = q.place = None
+        if q.about in (None, "booking", "ticket", "stops", "ends") or not q.clock:
+            q.about = "next" if not q.clock else "where"
+    elif tickets and q.about not in (None, "next", "booking"):
         fits = T.pick(tickets, page.get("mine"), named, q.clock)
+        if len(fits) > 1 and q.about != "claim" and not named and not q.clock:
+            now_on = [t for t in fits if t["current"]]  # the one they're using is the one they mean
+            if len(now_on) == 1:
+                fits, told = now_on, f"For {_ticket_name(api, now_on[0])}: "
         ticket, many = (fits[0], []) if len(fits) == 1 else (None, fits)
         if ticket:
             page = {k: ticket[k] for k in ("mine", "from", "to")}
@@ -470,6 +652,13 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
     }
 
     def done(answer: str, *links: dict) -> dict:
+        if numbered and q.about != "ends":
+            title = _title(api, numbered)
+            for again_said in (title, title[0].upper() + title[1:]):  # say which train only once
+                answer = answer.replace(again_said, "it" if again_said == title else "It")
+            answer = f"{q.number} is {title}. {answer}"
+            links = links or ({"text": "See this train", "href": f"#/train/{numbered['rid']}"},)
+        answer = told + answer
         page = {
             "mine": s.ident or (s.trains[0]["rid"] if len(s.trains) == 1 else None),
             "from": s.o,
@@ -478,6 +667,41 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
         out.update(answer=answer, links=[x for x in links if x], page=page)
         return out
 
+    if way_back:
+        name = _ticket_name(api, way_back)
+        see = {"text": "Choose your train back", "href": "#/tickets"}
+        if today > way_back["until"]:
+            return done(f"You can't use {name} any more.", {"text": "See your tickets", "href": "#/tickets"})  # fmt: skip
+        if re.search(GOOD_FOR, q.text) and not q.clock and not day_asked(q.text, today):
+            days = f"on {_day(way_back['until'])}" if way_back["opens"] == way_back["until"] else f"from {_day(way_back['opens'])} to {_day(way_back['until'])}"  # fmt: skip
+            return done(f"You have {name}. You can take a train back {days}. An Off-Peak ticket is only good outside the busy times.", see)  # fmt: skip
+        on = day_asked(q.text, today)
+        if on and not way_back["opens"] <= on <= way_back["until"]:
+            return done(f"That day is outside your ticket: it's {name}.", see)
+        if on is None and today < way_back["opens"]:
+            on = way_back["opens"]
+            told = f"Your ticket back starts on {_day(on)}. "
+        if on:
+            said, link = _ahead(api, s, on)
+            return done(said, link)
+        out_ = next((t for t in held if t["mine"] and t["ref"] and t["ref"] == way_back["ref"]), None)  # fmt: skip
+        there = out_ and not q.clock and _gets_in(api, out_, now)
+        if there:  # no use telling them of trains that leave before they get there
+            rows = [x for x in _around(s, there + 1800, 1800) if not x[1]["cancelled"]][:3]
+            if rows:
+                list_ = "; ".join(f"{_hm(api.best(a, 'dep'))} (arriving {_hm(api.best(z, 'arr'))})" for _, a, z in rows)  # fmt: skip
+                return done(f"You should get to {api.board().station_name(s.o)} at about {_hm(there)}. Trains back after that: {list_}.", see)  # fmt: skip
+        if len(s.trains) == 1:  # they named the train they'll take
+            c = next(x for x in s.trains[0]["calls"] if x["crs"] == s.o and x["dep"])
+            ticket = {**way_back, "mine": s.trains[0]["rid"], "dep": _hm(c["dep"])}
+    if q.number and not (q.origin and q.dest) and day_asked(q.text, datetime.fromtimestamp(now, LONDON).date()):  # fmt: skip
+        numbered = None
+        return done("I can only look up a train number on the day it runs. For another day, tell me where you're going from and to.")  # fmt: skip
+    if q.number and not numbered:
+        if not same:
+            return done(f"I can't find a train numbered {q.number} today. Check the number, or tell me the time it leaves and where from.")  # fmt: skip
+        out.update(again=q.about, choices=[_numbered_name(t) for t in same[:6]])
+        return done(f"{len(same)} trains have the number {q.number} today, in different places or at different times. Which one is yours?")  # fmt: skip
     missing = next((said for rule, said in NOT_HERE if re.search(rule, q.text)), None)
     if missing and q.about in (None, "booking", "where", "arrive", "next"):
         at = q.place or q.origin or q.dest
@@ -534,11 +758,11 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
     if q.about is None:
         return done(NO_IDEA)
     if q.about == "booking":
-        if not tickets:
+        if not held:
             return done(CANT_SEE)
-        n = len(tickets)
+        n = len(held)
         return done(
-            f"You have {n} demo ticket{'s' if n > 1 else ''}: {'; '.join(_ticket_name(api, t) for t in tickets)}. A demo ticket has no seat and can't be used to travel. I can't see tickets you bought anywhere else.",
+            f"You have {n} demo ticket{'s' if n > 1 else ''}: {'; '.join(_ticket_name(api, t) for t in held)}. A demo ticket can't be used to travel. I can't see tickets you bought anywhere else.",
             {"text": "See your tickets", "href": "#/tickets"},
         )
     if len(many) > 1:
@@ -553,6 +777,10 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
             f"More than one train leaves at {q.clock}. Which do you mean, the one to {ends}?"
         )
     if q.clock and s.o and not t:
+        near = _nearest_time(s) if s.d else []
+        if near:
+            say = " and ".join(f"the {_hm(a['dep'])}, arriving {_hm(api.best(z, 'arr'))}" for _, a, z in near)  # fmt: skip
+            return done(f"There's no {q.clock.lstrip('0') + ', morning or evening,' if q.half else q.clock} from {api.board().station_name(s.o)} to {api.board().station_name(s.d)} today. The nearest: {say}. Tell me which one you mean.")  # fmt: skip
         return done(
             f"I can't find a {q.clock} from {api.board().station_name(s.o)} today. Check the time, or ask for the next trains."
         )

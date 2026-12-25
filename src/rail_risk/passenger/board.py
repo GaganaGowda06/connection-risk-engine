@@ -373,6 +373,11 @@ class Board:
         rows = self.con.execute(sql + f"ORDER BY {col}, rid", args)
         return list(dict.fromkeys(r[0] for r in rows))
 
+    def numbered(self, number: str, days: list[str], now: int) -> list[str]:
+        """Trains with this number on these days (YYYYMMDD). Trains in different places share one."""
+        sql = "SELECT DISTINCT rid FROM trains WHERE headcode = ? AND seen <= ? AND substr(rid, 1, 8) IN (?, ?)"
+        return [r[0] for r in self.con.execute(sql, (number, now, *days))]
+
     def timetable(self, o: str, d: str, lo: int, hi: int, now: int) -> list[dict]:
         """Direct trains between two stations by the timetable alone: no live times, so a whole
         day is quick to read."""

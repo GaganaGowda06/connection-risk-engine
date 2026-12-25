@@ -3,6 +3,7 @@
 
 import pytest
 
+from rail_risk.passenger import api as A
 from rail_risk.passenger import journeys as J
 from rail_risk.passenger import tickets as T
 from test_passenger import IN, OUT, client, day  # noqa: F401
@@ -338,3 +339,111 @@ def test_a_bus_opens_with_its_stops(client):  # noqa: F811
     r = c.get(f"/api/bus/{b['rid']}").json()
     assert r["stops"][0]["name"] == "Birmingham New Street" and r["stops"][-1]["crs"] == "EUS"
     assert c.get("/api/bus/202610089999999").status_code == 404
+
+
+def test_a_ticket_says_where_its_train_is_and_finds_it_again_on_the_day(client):  # noqa: F811
+    c = client("08:50")
+    t = c.get("/api/trains", params={"from": "BHM", "to": "EUS"}).json()["trains"][0]
+    leg = c.get("/api/ticket", params={"leg": f"{t['rid']}.BHM.EUS"}).json()["legs"][0]
+    assert (
+        leg["departure"]["planned"] == t["departure"]["planned"] and leg["toc"] and not leg["bus"]
+    )
+    assert leg["stops"][0]["name"] == "Birmingham New Street" and leg["stops"][-1]["arrival"]
+    ask = {"from": "BHM", "to": "EUS", "dep": t["departure"]["planned"]}
+    assert c.get("/api/ticket/find", params=ask).json() == {"rid": t["rid"], "loaded": True}
+    assert c.get("/api/ticket/find", params={**ask, "dep": "2026-10-20T09:00"}).json() == {"rid": None, "loaded": False}  # fmt: skip
+    assert c.get("/api/ticket", params={"leg": f"{t['rid']}.EUS.BHM"}).status_code == 404
+    assert c.get("/api/ticket", params={"leg": "nonsense"}).status_code == 422
+    b = c.get("/api/trains", params={"from": "BHM", "to": "EUS"}).json()["buses"][0]
+    bus = c.get("/api/ticket", params={"leg": f"{b['rid']}.BHM.EUS"}).json()["legs"][0]
+    assert bus["bus"] and bus["departure"]["status"] == "scheduled"
+    find = {**ask, "dep": b["departure"], "bus": True}
+    assert c.get("/api/ticket/find", params=find).json()["rid"] == b["rid"]
+
+
+def test_a_refund_can_be_tried_for_any_delay(client):  # noqa: F811
+    c = client("08:50")
+    ask = lambda late: c.get("/api/refund-rule", params={"toc": "VT", "late": late}).json()  # noqa: E731,E501  # fmt: skip
+    assert ask(0)["share"] is None and ask(20)["share"]["single"] == 0.25
+    assert ask(65)["share"]["single"] == 1.0
+    assert not c.get("/api/refund-rule", params={"toc": "NT", "late": 40}).json()["checked"]
+
+
+def test_a_route_can_go_through_a_station_or_keep_away_from_it(tmp_path):
+    from datetime import date
+
+    from rail_risk.passenger import timetable as TT
+
+    path = tmp_path / "t.sqlite"
+    TT.build(tiny_zip(tmp_path), path, date(2026, 12, 25))
+    t, on = TT.Timetable(path), date(2026, 12, 29)
+    plan = lambda way=None: t.plan("BRI", "EUS", on, 0, 1500, lambda *_: 10, way)  # noqa: E731
+    through = plan()[0]["legs"][0]["to"]
+    assert plan(f"via-{through}") == plan() and plan(f"avoid-{through}") == []
+    assert plan("via-MAN") == [] and plan("avoid-MAN") == plan()
+
+
+def test_a_train_can_be_asked_about_by_its_number(client, monkeypatch):  # noqa: F811
+    c = client("09:07")
+    monkeypatch.setattr(A.board(), "numbered", lambda number, days, now: [OUT] if number == "1A01" else [], raising=False)  # fmt: skip
+    r = asked(c, "where is 1a01", [])
+    assert r["answer"].startswith("1A01 is the 10:20") and r["page"]["mine"] == OUT
+    assert "Euston" in asked(c, "when will 1A01 arrive", [])["answer"]
+    assert "can't find a train numbered 1A99" in asked(c, "why is 1A99 late", [])["answer"]
+    assert "on the day it runs" in asked(c, "where is 1A01 tomorrow", [])["answer"]
+
+
+def test_trains_that_share_a_number_are_told_apart(client):  # noqa: F811
+    c = client("09:07")
+    r = asked(c, "why is 1A01 late", [])  # every train of the made-up day has this number
+    assert r["again"] == "why" and 1 < len(r["choices"]) <= 6
+    then = asked(c, r["choices"][0], [], again=r["again"])
+    assert "reason" in then["answer"] or "because" in then["answer"]
+    # the places named, or the ticket held, settle it without asking
+    assert asked(c, "where is 1A01 from Birmingham to Euston", [])["page"]["mine"] == OUT
+    assert asked(c, "where is 1A01", [TWO])["page"]["mine"] == OUT
+
+
+HOME = {"mine": None, "from": "EUS", "to": "BHM", "dep": None, "type": "return", "price": 80, "ref": "AB2CD3",
+        "part": "back", "opens": "2026-10-08", "until": "2026-11-08"}  # fmt: skip
+GOING = {**TWO, "ref": "AB2CD3", "part": "out", "type": "return"}
+
+
+def test_the_way_back_on_a_return_ticket_can_be_asked_about(client):  # noqa: F811
+    c = client("09:07")
+    r = asked(c, "how long is my open return valid", [GOING, HOME])
+    assert "8 November" in r["answer"] and "Euston" in r["answer"]
+    r = asked(c, "when is my train back", [GOING, HOME])
+    assert (r["page"]["from"], r["page"]["to"]) == ("EUS", "BHM")
+    # without the word back, the train they're booked on is the one meant
+    assert asked(c, "where is my train", [GOING, HOME])["page"]["mine"] == OUT
+    late = asked(c, "train back tomorrow", [{**HOME, "until": "2026-10-08"}])
+    assert "outside your ticket" in late["answer"]
+    gone = asked(c, "next train", [{**HOME, "opens": "2026-10-01", "until": "2026-10-02"}])
+    assert "any more" in gone["answer"]
+
+
+def test_a_ticket_is_known_by_its_booking_reference(client):  # noqa: F811
+    c = client("09:07")
+    other = {**ONE, "ref": "ZZ2ZZ3"}
+    assert asked(c, "ab2cd3", [GOING, HOME, other])["page"]["mine"] == OUT
+    r = asked(c, "can I get a refund for ZZ2ZZ3", [GOING, HOME, other])
+    assert "6 minutes late" in r["answer"]
+
+
+def test_the_ticket_in_use_is_the_one_meant(client):  # noqa: F811
+    r = asked(client("09:07"), "when will I arrive", [ONE, {**TWO, "current": True}])
+    assert r["page"]["mine"] == OUT and r["answer"].startswith("For the 10:20")
+
+
+def test_a_ticket_needs_a_train_or_days(client):  # noqa: F811
+    bad = {**HOME, "until": None}
+    c = client("09:07")
+    assert c.post("/api/ask", json={"text": "next", "tickets": [bad]}).status_code == 422
+
+
+def test_a_time_without_am_or_pm_is_the_nearest_one():
+    from rail_risk.passenger import ask as K
+
+    assert K.read("the 7:15 back", []).half and K.read("the 7:15 back", []).clock == "07:15"
+    assert not K.read("the 07:15 back", []).half and not K.read("the 7:15 pm", []).half

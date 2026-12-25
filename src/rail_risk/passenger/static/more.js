@@ -202,7 +202,7 @@ export async function boardPage(q) {
         const off = t.stop.status === "cancelled";
         return h("li", {}, h("a", { href: `#/train/${t.rid}${dep ? `?${new URLSearchParams({ from: code })}` : ""}` },
           h("b", { class: off && "was" }, hm(t.stop.planned)),
-          h("span", {}, h("b", {}, t.other_end.name), h("span", { class: "small soft" }, t.operator, t.coaches && `, ${t.coaches} coaches`), t.why?.text && h("span", { class: "small soft" }, `Because of ${t.why.text}`)),
+          h("span", {}, h("b", {}, t.other_end.name), h("span", { class: "small soft" }, t.operator, t.number && `, train ${t.number}`, t.coaches && `, ${t.coaches} coaches`), t.why?.text && h("span", { class: "small soft" }, `Because of ${t.why.text}`)),
           h("span", { class: "right small" }, platform(t.stop) && h("span", { class: "plat" }, platform(t.stop).replace("Platform ", "Plat ")), stateOf(t.stop))));
       })) : h("p", { class: "soft" }, d.buses.length ? "No trains in the next two hours." : "Nothing in the next two hours."),
       d.buses.length > 0 && [h("h2", {}, "Buses replacing trains"), busList(d.buses, true), h("p", { class: "small soft" }, busNote)],
@@ -276,6 +276,7 @@ export async function savedPage() {
 
 let places = null;
 export async function nearest() {
+  if (!window.isSecureContext) throw new Problem("Phones only share your location with a secure (https) address. Type a station instead.");
   if (!("geolocation" in navigator)) throw new Problem("This browser can't tell us where you are.");
   const pos = await new Promise((yes, no) => { navigator.geolocation.getCurrentPosition(yes, no, { timeout: 10000, maximumAge: 60000 }); })
     .catch((e) => { throw new Problem(e.code === 1 ? "Location is switched off for this site. Type a station instead." : "We couldn't find where you are. Type a station instead."); });
@@ -284,7 +285,9 @@ export async function nearest() {
   const { latitude: a, longitude: b } = pos.coords;
   const rad = Math.PI / 180;
   const km = (x, y) => 12742 * Math.asin(Math.sqrt(Math.sin(((x - a) * rad) / 2) ** 2 + Math.cos(a * rad) * Math.cos(x * rad) * Math.sin(((y - b) * rad) / 2) ** 2));
-  return places.map(([crs, name, x, y]) => ({ crs, name, km: km(x, y) })).sort((p, r) => p.km - r.km).slice(0, 5);
+  const found = places.map(([crs, name, x, y]) => ({ crs, name, km: km(x, y) })).sort((p, r) => p.km - r.km).slice(0, 5);
+  if (found[0].km > 80) throw new Problem("There's no station near where you are. Type one instead.");
+  return found;
 }
 
 // one screen earlier or later than the trains on show
