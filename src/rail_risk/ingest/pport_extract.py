@@ -279,8 +279,8 @@ def reading_split(split: str, purpose: str):
     """Let train_pool_table read one other split inside the block. fresh_test opens only for the
     final test, once, after the freeze. Only the February stress report
     may read winter_test, once; oot_week opens only for the Stage 6 replay (once) and the one
-    labelled second look at the 2026-10-20 gap (once). A retrain may read the fresh_test days the
-    final test has used, up to USED_THROUGH and no further."""
+    labelled second look at the 2026-10-20 gap (once). A retrain and the site's train records may
+    read the fresh_test days the final test has used, up to USED_THROUGH and no further."""
     global _ACTIVE_SPLIT, _LAST_DAY
     last = None
     if (split, purpose) == ("oot_week", "oot_replay"):
@@ -289,7 +289,7 @@ def reading_split(split: str, purpose: str):
         second_look_gate()
     elif (split, purpose) == ("fresh_test", "final_test"):
         fresh_gate()
-    elif (split, purpose) == ("fresh_test", "retrain"):
+    elif split == "fresh_test" and purpose in ("retrain", "train_records"):
         used_gate()
         last = USED_THROUGH
     elif purpose == "pair_label_audit" and split in ("oot_week", "winter_test"):

@@ -8,8 +8,9 @@ shows the same minute.
 
     python -m rail_risk.passenger.run --live --go-live
 
-runs the site at the real time with the feed beside it, and alerts to closed phones when RAIL_SITE
-names the site's https address. A part that stops is started again.
+runs the site at the real time with the feed beside it, adds each finished day to the train records,
+watches itself, and sends alerts to closed phones when RAIL_SITE names the site's https address. A
+part that stops is started again.
 """
 
 import argparse
@@ -23,7 +24,9 @@ import time
 import uvicorn
 
 from rail_risk.passenger.clock import parse_utc
+from rail_risk.passenger.records import seed
 
+TIMETABLE = "data/interim/passenger/timetable.sqlite"  # days to come, when it has been built
 LIVE_BOARD = "data/interim/passenger/live.sqlite"
 REFUSED = 2  # a part that says this has nothing to gain from another try
 
@@ -61,12 +64,18 @@ def keep_running(parts: dict[str, list[str]], done: threading.Event, wait_s: flo
 
 def serve_live(args) -> None:
     os.environ["RAIL_CLOCK"] = "live"
+    if not os.environ.get("RAIL_SITE", "").startswith("https://"):  # not on a public site yet
+        os.environ.setdefault("RAIL_TIMETABLE", TIMETABLE)
     board = os.environ.setdefault("RAIL_BOARD", LIVE_BOARD)
     os.environ.setdefault("RAIL_LEDGER", "")  # the recorded forecasts are of other days
     me = [sys.executable, "-m"]
     parts = {"feed": [*me, "rail_risk.passenger.feed", "live", "--go-live", "--board", board]}
+    parts["records"] = [*me, "rail_risk.passenger.records", "nightly"]
+    own = "127.0.0.1" if args.host == "0.0.0.0" else args.host  # noqa: S104
+    parts["watch"] = [*me, "rail_risk.passenger.watch", "--site", f"http://{own}:{args.port}"]
     if os.environ.get("RAIL_SITE", "").startswith("https://"):
         parts["alerts"] = [*me, "rail_risk.passenger.push"]
+    seed()
     # uvicorn sends itself the stop signal again once it has closed, which would end this process
     # before the feed is told, and a feed left behind keeps the board locked
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -100,6 +109,7 @@ def main() -> None:
     skip = parse_utc(args.at) - parse_utc(args.start) if args.at else 0
     if not 0 <= skip < parse_utc(args.end) - parse_utc(args.start):
         ap.error("--at must be inside the replay")
+    os.environ.setdefault("RAIL_TIMETABLE", TIMETABLE)
     os.environ.update(
         RAIL_CLOCK="replay",
         RAIL_REPLAY_START=args.start,

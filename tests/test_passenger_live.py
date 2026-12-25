@@ -20,8 +20,13 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from rail_risk.ingest import darwin_pport as D
 from rail_risk.passenger import api as A
 from rail_risk.passenger import feed as F
+from rail_risk.passenger import history as R
+from rail_risk.passenger import pages as G
+from rail_risk.passenger import past as H
 from rail_risk.passenger import push as N
+from rail_risk.passenger import records as K
 from rail_risk.passenger import run as RUN
+from rail_risk.passenger import watch as W
 from rail_risk.passenger.board import Board
 from rail_risk.passenger.live import LiveBoard, from_json, from_xml
 from test_passenger import DAY, IN, OUT, E, client, day  # noqa: F401
@@ -282,6 +287,93 @@ def test_stopping_the_live_site_stops_the_feed_too(tmp_path):
 def test_every_station_can_be_searched_before_a_train_has_called(live, tmp_path):
     live.commit()
     assert Board(tmp_path / "live.sqlite").station_name("COV") == "Coventry"
+
+
+def _a_day(live, monkeypatch, quiet=()):
+    """The timetable, an arrival four minutes late, and a message every five minutes until morning."""
+    monkeypatch.setattr(K, "kept", lambda d: False)
+    live.take(from_json(msg("00:30:00", schedule=timetable())))
+    live.take(from_json(msg("10:45:00", TS=location(arr={"at": "10:44"}))))
+    a = K._uk(DAY, 1) // 60
+    live.con.executemany("INSERT OR IGNORE INTO minutes VALUES (?)", [(m,) for m in range(a, a + 28 * 60, 5) if not any(x <= m - a < y for x, y in quiet)])  # fmt: skip
+    live.commit()
+
+
+def test_a_finished_day_is_added_to_the_records(live, tmp_path, monkeypatch):
+    _a_day(live, monkeypatch)
+    monkeypatch.setattr(R, "MIN_DAYS", 1)
+    got = K.add(tmp_path / "live.sqlite", DAY, tmp_path / "records", tmp_path / "h.sqlite")
+    assert got["days"] == 1 and got["stops"] == 1  # nobody reported Euston
+    past = R.History(tmp_path / "h.sqlite").past("COV", "10:40", "VT", "1A01", "2026-10-09")
+    assert past == [("2026-10-08", 4, 832)]
+    rows = K.board_runs(tmp_path / "live.sqlite", DAY, ["COVNTRY"])
+    assert [(r[1], r[2], r[8]) for r in rows] == [("arr", "10:40", 0), ("dep", "10:41", 0)]
+    assert rows[0][7] - rows[0][6] == 240
+
+
+def test_a_day_with_a_silence_is_never_added_to_the_records(live, tmp_path, monkeypatch):
+    _a_day(live, monkeypatch, quiet=[(600, 640)])
+    with pytest.raises(K.NotWhole, match="nothing was heard for 4"):
+        K.add(tmp_path / "live.sqlite", DAY, tmp_path / "records", tmp_path / "h.sqlite")
+    assert not list((tmp_path / "records").glob("*.parquet"))
+
+
+def test_days_kept_for_the_final_test_never_reach_the_records(tmp_path):
+    assert K.kept(date(2026, 12, 22)) and K.kept(date(2027, 1, 4)) and not K.kept(date(2026, 12, 21))  # fmt: skip
+    with pytest.raises(PermissionError):
+        K.add(tmp_path / "none.sqlite", date(2026, 12, 28), tmp_path / "records")
+
+
+def test_the_site_takes_up_a_new_records_file_without_a_restart(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    def make(n):
+        c = sqlite3.connect(tmp_path / "new")
+        c.execute("CREATE TABLE days (i INTEGER PRIMARY KEY, day TEXT)")
+        c.executemany("INSERT INTO days VALUES (?, ?)", [(i, f"2026-10-0{i + 1}") for i in range(n)])  # fmt: skip
+        c.commit()
+        c.close()
+        os.replace(tmp_path / "new", tmp_path / "h.sqlite")
+
+    monkeypatch.setattr(G, "HISTORY", tmp_path / "h.sqlite")
+    site = SimpleNamespace(_local=threading.local())
+    assert G.history(site) is None
+    make(2)
+    first = G.history(site)
+    assert len(first.days) == 2 and G.history(site) is first
+    make(3)
+    assert len(G.history(site).days) == 3
+
+
+def test_a_new_day_of_changes_takes_the_oldest_ones_place(tmp_path):
+    row = lambda d: ("X", "arr", "09:00", "VT", "1A01", d, 1, 1, 0)  # noqa: E731
+    f = tmp_path / "past.sqlite"
+    H.write_runs([row("2026-10-01"), row("2026-10-02")], f)
+    for _ in range(2):  # adding a day twice leaves it there once
+        assert H.add_runs([row("2026-10-03")], f, 2) == 2
+    got = sqlite3.connect(f).execute("SELECT day FROM runs ORDER BY day").fetchall()
+    assert got == [("2026-10-02",), ("2026-10-03",)]
+
+
+def test_the_watch_tells_a_lasting_fault_once_and_its_end_once():
+    w, bad = W.Watch(), {"stale": "It has stopped."}
+    assert w.look(bad) == []  # it can be a restart
+    assert w.look(bad) == ["It has stopped."]
+    assert w.look(bad) == []
+    assert w.look({}) == ["Over: It has stopped."]
+    assert w.look({}) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [({"stale": True, "stale_reason": "no train data for 9 minutes", "partial": False}, {"stale"}),
+     ({"stale": False, "partial": True}, {"partial"}), ({}, {"down"}),
+     ({"stale": False, "partial": False}, set())],
+)  # fmt: skip
+def test_the_watch_sees_what_is_wrong(status, said, monkeypatch):
+    monkeypatch.setattr(W, "MIN_FREE_GB", 0)
+    get = lambda url, timeout: httpx.Response(200, json=status, request=httpx.Request("GET", url))  # noqa: E731
+    assert set(W.faults("http://x", get)) == said
 
 
 # ---- alerts

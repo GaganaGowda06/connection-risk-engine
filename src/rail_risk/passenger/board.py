@@ -36,6 +36,8 @@ TABLES = {
     "whys": "rid TEXT, t REAL, reason INT",
     "coaches": "rid TEXT, tpl TEXT, t REAL, n INT",
     "stations": "crs TEXT PRIMARY KEY, name TEXT",
+    # buses in place of trains: shown to passengers and never read by a model
+    "buses": "rid TEXT, seen REAL, toc TEXT, deleted INT, seq INT, crs TEXT, arr INT, dep INT, cancelled INT",
     "minutes": "m INTEGER PRIMARY KEY",
     # what the change model reads, with exact message times (score.py)
     "firsts": "rid TEXT, tpl TEXT, arr INT, dep INT, seen REAL, toc TEXT, day INT",
@@ -51,6 +53,8 @@ INDEXES = (
     "CREATE INDEX ix_joins ON joins (a, z)",
     "CREATE INDEX ix_turns ON turns (z, tpl, t)",
     "CREATE INDEX ix_whys ON whys (rid, t)",
+    "CREATE INDEX ix_buses ON buses (crs, dep)",
+    "CREATE INDEX ix_buses_rid ON buses (rid, seen)",
     "CREATE INDEX ix_coaches ON coaches (rid, t)",
     "CREATE INDEX ix_calls_rid ON calls (rid, seen)",
     "CREATE INDEX ix_trains_rid ON trains (rid, seen)",
@@ -77,6 +81,16 @@ LATE = """
            WHEN 'dep' THEN coalesce(pt_dep, wt_dep) ELSE wt_pass END) AS late
   FROM u WHERE actual IS NOT NULL AND abs(late) <= 43200"""
 NOT_TRAINS = "('BR', 'BS', 'SS')"  # replacement buses and ships
+
+
+BUSES = """
+  SELECT p.rid, epoch(p.message_time), s.toc, s.deleted::INT, p.seq, st.crs,
+         epoch(p.pt_arr)::BIGINT, epoch(p.pt_dep)::BIGINT, p.cancelled::INT
+  FROM p JOIN s ON s.rid = p.rid AND s.message_time = p.message_time JOIN st ON st.tpl = p.tpl
+  WHERE s.is_passenger AND s.train_cat = 'BR' AND (p.pt_arr IS NOT NULL OR p.pt_dep IS NOT NULL)
+  UNION ALL
+  SELECT rid, epoch(message_time), toc, 1, -1, NULL, NULL, NULL, 0 FROM s
+  WHERE deleted AND rid IN (SELECT rid FROM s WHERE is_passenger AND train_cat = 'BR')"""  # a taken-out bus may come without its stops
 
 
 def _copy(con: duckdb.DuckDBPyConnection, out: sqlite3.Connection, table: str, sql: str) -> int:
@@ -138,6 +152,7 @@ def build(
                        epoch(p.pt_arr)::BIGINT, epoch(p.pt_dep)::BIGINT, p.cancelled::INT
                 FROM p SEMI JOIN keep USING (rid) LEFT JOIN st ON st.tpl = p.tpl
                 WHERE p.pt_arr IS NOT NULL OR p.pt_dep IS NOT NULL"""),
+            "buses": _copy(con, out, "buses", BUSES),
             "events": _copy(con, out, "events", """
                 WITH e AS (
                   SELECT rid, tpl, epoch(pt_arr)::BIGINT AS arr, epoch(pt_dep)::BIGINT AS dep, event,
@@ -370,6 +385,46 @@ class Board:
             (now, now, d, o, lo, hi, now, now),
         )
         return list({r["rid"]: r for r in rows}.values())  # its newest times win
+
+    def bus_runs(self, crs: str, ev: str, lo: int, hi: int, now: int) -> list[list[dict]]:
+        """The stops of each replacement bus at a station in the window. A board made before buses
+        were kept has none."""
+        if not self.con.execute("SELECT 1 FROM sqlite_master WHERE name = 'buses'").fetchone():
+            return []
+        when = {"dep": "dep", "arr": "arr"}[ev]
+        rids = self.con.execute(
+            f"SELECT DISTINCT rid FROM buses WHERE crs = ? AND {when} BETWEEN ? AND ? AND seen <= ?",  # noqa: S608
+            (crs, lo, hi, now),
+        ).fetchall()
+        runs = [
+            self._all(
+                "SELECT * FROM buses WHERE rid = ? AND seen = (SELECT max(seen) FROM buses "
+                "WHERE rid = ? AND seen <= ?) ORDER BY seq",
+                (rid, rid, now),
+            )
+            for (rid,) in rids
+        ]
+        return [r for r in runs if not any(c["deleted"] for c in r)]
+
+    def bus(self, rid: str, now: int) -> list[dict]:
+        """The stops of one replacement bus, or none when it isn't known or was taken out."""
+        r = self.con.execute("SELECT crs, min(dep) FROM buses WHERE rid = ? AND seen <= ? AND dep IS NOT NULL AND crs IS NOT NULL", (rid, now)).fetchone()  # noqa: E501  # fmt: skip
+        if r is None or r[0] is None:
+            return []
+        runs = self.bus_runs(r[0], "dep", r[1], r[1], now)
+        return next((x for x in runs if x[0]["rid"] == rid), [])
+
+    def buses(self, o: str, d: str | None, lo: int, hi: int, now: int) -> list[dict]:
+        """Replacement buses leaving `o` in the window, to `d` or to their last stop."""
+        found = []
+        for calls in self.bus_runs(o, "dep", lo, hi, now):
+            a = next((c for c in calls if c["crs"] == o and lo <= (c["dep"] or 0) <= hi), None)
+            rest = [c for c in calls if a and c["seq"] > a["seq"] and c["arr"] is not None]
+            z = next((c for c in rest if c["crs"] == d), None) if d else rest[-1] if rest else None
+            if z and not (a["cancelled"] or z["cancelled"]):
+                found.append({"rid": a["rid"], "toc": a["toc"], "dep": a["dep"], "arr": z["arr"],
+                              "to": z["crs"]})  # fmt: skip
+        return sorted(found, key=lambda x: (x["dep"], x["arr"], x["rid"]))
 
     def close(self) -> None:
         self.con.close()

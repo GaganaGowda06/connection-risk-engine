@@ -83,7 +83,7 @@ def make_day(root, split="train_pool"):
         point(OUT, 9, "EUSTON", arr="10:40", seen="09:10", cancelled=True),
         point(EARLY, 0, "BRST", dep="07:20"), point(EARLY, 9, "NEWST", arr="08:30"),
         point(GONE, 0, "NEWST", dep="09:30"), point(GONE, 9, "EUSTON", arr="10:50"),
-        point("202610080000009", 0, "NEWST", dep="09:25"),
+        point("202610080000009", 0, "NEWST", dep="09:25"), point("202610080000009", 5, "EUSTON", arr="12:25"),
     ], split)  # fmt: skip
     write(root, "stop_updates", [
         upd(IN, "BRST", "dep", T("08:03", 20), dep="08:00", actual=T("08:03")),

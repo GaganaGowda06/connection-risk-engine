@@ -126,6 +126,11 @@ class LiveBoard:
             raise ValueError(
                 f"{path} was built from recorded days: give the live board its own file"
             )
+        elif not self.con.execute("SELECT 1 FROM sqlite_master WHERE name = 'buses'").fetchone():
+            self.con.execute(f"CREATE TABLE buses ({TABLES['buses']})")  # a file from before buses
+            for sql in INDEXES:
+                if " ON buses " in sql:
+                    self.con.execute(sql)
         rows = duckdb.sql(
             "SELECT tiploc, any_value(crs), any_value(coalesce(station_name, naptan_name)) "
             f"FROM '{station_ref}' WHERE crs IS NOT NULL GROUP BY tiploc"
@@ -255,6 +260,15 @@ class LiveBoard:
         return s
 
     def _schedule(self, r: dict, points: list[dict], t: float) -> None:
+        if r["is_passenger"] and r["train_cat"] == "BR":
+            self._bus(r, points, t)
+        if (
+            r["deleted"]
+            and self.con.execute("SELECT 1 FROM buses WHERE rid = ?", (r["rid"],)).fetchone()
+        ):
+            self._put(
+                "buses", r["rid"], t, r["toc"], 1, -1, None, None, None, 0
+            )  # it may come without its stops
         rid, s = r["rid"], self._train(r["rid"])
         passenger = r["is_passenger"] and (r["train_cat"] or "") not in TRUE_TRAINS
         day = int(rid[:8])
@@ -282,6 +296,13 @@ class LiveBoard:
                 self._version(s, *old)
             s["waiting"] = []
         self._version(s, *version)
+
+    def _bus(self, r: dict, points: list[dict], t: float) -> None:
+        for p in points:
+            crs, arr, dep = self.places.get(p["tpl"], (None,))[0], _s(p["pt_arr"]), _s(p["pt_dep"])
+            if crs and (arr is not None or dep is not None):
+                gone = int(p["cancelled"])
+                self._put("buses", r["rid"], t, r["toc"], int(r["deleted"]), p["seq"], crs, arr, dep, gone)  # fmt: skip
 
     def _version(self, s: dict, head: tuple, public: list[tuple]) -> None:
         rid, t = head[:2]
@@ -356,7 +377,7 @@ class LiveBoard:
         last = today - timedelta(days=keep_days)
         rid, day, n = f"{last:%Y%m%d}", int(f"{last:%Y%m%d}"), 0
         for table, col in (("trains", "rid"), ("calls", "rid"), ("visits", "rid"), ("events", "rid"), ("whys", "rid"),
-                           ("coaches", "rid"), ("firsts", "rid"), ("reports", "rid"), ("once", "rid"), ("joins", "a"), ("turns", "a")):  # fmt: skip
+                           ("coaches", "rid"), ("buses", "rid"), ("firsts", "rid"), ("reports", "rid"), ("once", "rid"), ("joins", "a"), ("turns", "a")):  # fmt: skip
             n += self.con.execute(f"DELETE FROM {table} WHERE {col} < ?", (rid,)).rowcount
         for table in ("arrivals", "cancels"):
             n += self.con.execute(f"DELETE FROM {table} WHERE day < ?", (day,)).rowcount

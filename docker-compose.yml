@@ -141,9 +141,14 @@ services:
       <<: *site-env
       RAIL_BOARD: /app/live/live.sqlite
       RAIL_SITE: https://${RAIL_DOMAIN:-localhost}
+      # what grows every night starts as a copy of the built files
+      RAIL_RECORDS: /app/live/records
+      RAIL_HISTORY: /app/live/history.sqlite
+      RAIL_PAST: /app/live/past.sqlite
+      RAIL_WATCH_LOG: /app/live/alerts.log
       # only the front door can reach this container, so the visitor's address it passes on is right
       FORWARDED_ALLOW_IPS: "*"
-    command: ["python", "-m", "rail_risk.passenger.run", "--live", "--go-live", "--host", "0.0.0.0", "--port", "8020"]
+    command: ["python", "-m", "rail_risk.passenger.run", "--live", "--go-live", "--host", "0.0.0.0", "--port", "8020", "--workers", "${SITE_WORKERS:-2}"]
 
   # the front door: gets and renews the https certificate by itself
   front:

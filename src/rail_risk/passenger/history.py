@@ -45,8 +45,9 @@ def is_crew(code: int | None) -> bool:
     return code in reasons()["crew"]
 
 
-def day_stops(root: Path, day: date, stations: Path, dest: Path) -> int:
-    """Every planned arrival of one day with how late it was, as a Parquet file at `dest`."""
+def day_stops(root: Path, day: date, stations: Path, dest: Path, only: set[str] | None = None) -> int:  # fmt: skip
+    """Every planned arrival of one day with how late it was, as a Parquet file at `dest`. `only`
+    names the trains to take from a day whose files have a gap."""
     con = duckdb.connect()
     con.execute("SET TimeZone='UTC'; SET memory_limit='2GB'; SET threads=2")
     for v, t, cols in (
@@ -55,12 +56,18 @@ def day_stops(root: Path, day: date, stations: Path, dest: Path) -> int:
         ("a", "stop_actuals", ["rid", "tpl", "event", "pt_arr", "actual"]),
         ("u", "stop_updates", ["rid", "loc_late_reason", "ts_late_reason", "message_time"]),
     ):  # fmt: skip
+        if v == "a" and not (root / t / f"service_date={day}").exists():
+            t = "stop_updates"  # where the table of arrivals is made from
         if not train_pool_view(con, root, v, t, cols, [day]):
             raise ValueError(f"no {t} for {day}")
+    con.execute("CREATE TEMP TABLE chosen (rid TEXT)")
+    if only is not None:
+        con.execute("INSERT INTO chosen SELECT unnest(?)", [sorted(only)])
+    some = "" if only is None else "AND rid IN (SELECT rid FROM chosen)"
     con.execute(f"""COPY (
         WITH f AS (SELECT rid, any_value(toc) AS toc, any_value(train_id) AS headcode,
                      arg_max(cancel_reason, message_time) FILTER (cancel_reason IS NOT NULL) AS why_gone FROM s
-                   WHERE is_passenger AND coalesce(train_cat, '') NOT IN ('BR', 'BS', 'SS') GROUP BY rid),
+                   WHERE is_passenger AND coalesce(train_cat, '') NOT IN ('BR', 'BS', 'SS') {some} GROUP BY rid),
         st AS (SELECT tiploc AS tpl, any_value(crs) AS crs FROM '{stations}' WHERE crs IS NOT NULL GROUP BY tiploc),
         c AS (SELECT rid, tpl, pt_arr, arg_max(cancelled, message_time) AS gone FROM p WHERE pt_arr IS NOT NULL GROUP BY ALL),
         d AS (SELECT rid, tpl, pt_arr, max(actual) AS act FROM a WHERE event = 'arr' GROUP BY ALL),
@@ -73,7 +80,7 @@ def day_stops(root: Path, day: date, stations: Path, dest: Path) -> int:
         WHERE c.gone OR abs(epoch(d.act - c.pt_arr)) <= 43200
         QUALIFY row_number() OVER (PARTITION BY st.crs, hm, f.toc, f.headcode ORDER BY c.gone, rid) = 1
     ) TO '{dest}' (FORMAT parquet)""")
-    n = con.execute(f"SELECT count(*) FROM '{dest}'").fetchone()[0]
+    n = con.execute(f"SELECT count(*) FROM read_parquet('{dest}')").fetchone()[0]
     con.close()
     return n
 
@@ -119,6 +126,9 @@ def pack(files: list[Path], days: list[date], dest: Path) -> dict:
     return {"trains_and_stops": n, "days": len(days)}
 
 
+SAME_TRAIN_MIN = 10  # a train moved by no more than this is still that train
+
+
 class History:
     def __init__(self, path: Path):
         self.con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
@@ -145,6 +155,16 @@ class History:
             for d, late, why in zip(*cols, strict=True)
             if self.days[d] < before and self.kinds[d] == kind
         ]
+
+    def usual_time(self, crs: str, hm: str, toc: str, headcode: str) -> str | None:
+        """When this train is usually due there, for a day that moves it by a few minutes."""
+        at = lambda t: int(t[:2]) * 60 + int(t[3:])  # noqa: E731
+        rows = self.con.execute(
+            "SELECT hm FROM history WHERE crs = ? AND toc = ? AND headcode = ?",
+            (crs, toc, headcode),
+        )
+        near = sorted((abs(at(t) - at(hm)), t) for (t,) in rows)
+        return near[0][1] if near and near[0][0] <= SAME_TRAIN_MIN else None
 
 
 def summary(past: list[tuple], kind: str, strip: bool = False) -> dict | None:

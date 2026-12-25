@@ -8,17 +8,18 @@ rule somebody has read, and when it can't tell what is meant or doesn't know, it
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import HTTPException
 
 from rail_risk.passenger import journeys as J
 from rail_risk.passenger import pages as G
+from rail_risk.passenger import tickets as T
 from rail_risk.passenger.clock import LONDON
 
 # the first that matches is what the question is about
 ABOUT = [
-    ("claim", r"refund|compensat|delay ?repay|money back|claim|reimburse"),
+    ("claim", r"refund|compensat|delay ?repay|money back|claim|reimburse|\bowed?\b|entitled|how much (will|do|can|would|could|did) (i|we) get"),
     ("ticket", r"\b(use|valid|accept\w*|allowed|travel|take|get on|board|good|work)\b.*\bticket|\bticket\b.*\b(use|valid|accept\w*|allowed|good|work|another|other|different|next)\b|(allowed|can i|could i|am i able).*\b(take|board|get on|catch|use|travel)\b.*\b(another|other|different|next|avanti|lnr|northwestern|crosscountry|company|operator)\b"),
     ("booking", r"\bbook(ing|ings|ed)?\b|reserv|\bseats?\b|e-?ticket|railcard|\bfares?\b|\bprices?\b|\bcost\b|how much|\bpay(ment)?\b|\bbuy\b|collect|\btickets?\b|receipt"),
     ("why", r"\bwhy\b|reason|what('s| is) (wrong|happening|going on)|what happened"),
@@ -26,12 +27,54 @@ ABOUT = [
     ("change", r"\b(make|miss|missed|catch|get)\b.*\b(change|connection|connecting|second train|next train|it)\b|connection|\bmy change\b|time to change|enough time"),
     ("cancelled", r"cancel|\brunning\b|still going"),
     ("platform", r"platform"),
-    ("next", r"next (train|one|service)|trains? (from|to|between)\b|when('s| is) the (next|first|last)|what trains|list"),
+    ("next", r"next (train|one|service)|\b(first|last) (train|one|service)|trains? (from|to|between)\b|when('s| is) the (next|first|last)|what trains|list"),
     ("arrive", r"arriv|reach|get (there|in|to)|\beta\b|\bdue\b|\blate\b|delay|on time|how long|what time|when (will|do|does|is|are)|\bland\b"),
     ("where", r"\bwhere\b|how far|which station|location|\bnow\b|track"),
     ("ends", r"destination|final stop|last stop|terminat|end up|going to"),
     ("stops", r"\bstops?\b|\bcall(s|ing)?\b|stations"),
 ]  # fmt: skip
+MISSED = r"\b(i('ve| have)?|we('ve| have)?|just) (just )?missed (my|the|a|our) (\S+ )?(train|bus)\b"
+# what we have no data for, and who does
+NOT_HERE = [
+    (r"\bbusy\b|crowded|how full|packed|get a seat|find a seat", "I don't know how full a train will be."),
+    (r"toilet|wi-?fi|\bplug|socket|step.?free|wheelchair|accessib|\blifts?\b|parking|\bbikes?\b|bicycle|\bcafe\b|\bfood\b|luggage|\bdogs?\b|\bpets?\b", "I don't have details of what's on the train or at the station."),
+    (r"\bfares?\b|\bprices?\b|\bcost\b|how much (is|are|does|would) .*(ticket|train|travel|go|get to)|cheap", "I don't have ticket prices."),
+]  # fmt: skip
+# "the one after that": the train after the last one spoken of
+LATER = r"\b(ones?|trains?) (right |just |straight )?after (that|this|it|them|those)\b|^(and |what about )?after that( one)?\W*$|\b(later|following) (ones?|trains?)\b"
+NEARBY = r"\b(nearest|closest)\b.*\bstations?\b|\bstations?\b.*\bnear (me|here)\b"
+OFF_TOPIC = r"\b(pubs?|bars?|restaurants?|hotels?|weather|taxis?|uber|shops?|supermarkets?)\b"
+WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+FEASTS = {r"christmas eve": (12, 24), r"christmas day": (12, 25), r"boxing day": (12, 26), r"new year'?s eve": (12, 31), r"new year'?s day": (1, 1)}  # fmt: skip
+
+
+def day_asked(low: str, today: date) -> date | None:
+    """The day a question names, when it is not today."""
+    if re.search(r"day after tomorrow", low):
+        return today + timedelta(days=2)
+    if re.search(r"\btomorrow\b", low):
+        return today + timedelta(days=1)
+    named = next((md for rule, md in FEASTS.items() if re.search(rule, low)), None)
+    month = "|".join(MONTHS)
+    m = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({month})[a-z]*\b", low)
+    w = re.search(rf"\b({month})[a-z]* (\d{{1,2}})(?:st|nd|rd|th)?\b(?!:)", low)
+    if m or w:
+        named = (MONTHS.index(m[2]) + 1, int(m[1])) if m else (MONTHS.index(w[1]) + 1, int(w[2]))
+    if named:
+        try:
+            on = date(today.year, *named)
+            on = on if on >= today else date(today.year + 1, *named)
+        except ValueError:
+            return None
+        return None if on == today else on
+    for i, name in enumerate(WEEK):
+        if re.search(rf"\b{name}\b", low):
+            ahead = (i - today.weekday()) % 7
+            return today + timedelta(days=ahead) if ahead else None
+    return None
+
+
 # where the question is really "where does it go", not "where is it"
 ENDS = r"where (is|does|will).*(going|go|end|terminat)|(what|which)('s| is)? (the |its |my |our )?(final |last )?(destination|stop)\b"
 ARRIVE_AT_END = r"destination.*(time|when|reach|arriv)|(time|when|reach|arriv).*destination"
@@ -336,15 +379,93 @@ NEEDS_TRAIN = "Which train? Tell me the stations and time, like \u201cthe 09:20 
 NO_IDEA = "I can't answer that one. I can tell you where a train is, when it will arrive, whether you'll make a change, what else you could catch, and how to claim for a delay."
 
 
-def reply(api, text: str, page: dict) -> dict:
+def _ticket_name(api, t: dict) -> str:
+    return f"the {t['dep']} from {api.board().station_name(t['from'])} to {api.board().station_name(t['to'])}"
+
+
+def _claim(s: Asked, o: str, d: str, mine: str, ticket: dict | None) -> tuple[str, list[dict]]:
+    c = s.api.claim(mine=mine, origin=o, dest=d)
+    end = s.api._mine(mine, o, d, s.now)["finish"]
+    late = None if end["arr_est"] is None else round((end["arr_est"] - end["arr"]) / 60)
+    return T.said(c, ticket, late)
+
+
+def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
+    """Trains on a day to come: the first, the last, or the next few from the time asked."""
+    q = s.q
+    day = f"{on:%A} {on.day} {on:%B}"
+    if q.origin and not q.dest and q.place not in (None, s.o):
+        s.d = q.place  # "in London Euston by 11"
+    if not (s.o and s.d):
+        return f"Tell me both stations and I'll look at {day}.", None
+    days = api.ahead_days(s.now)
+    if not days or not days["first"] <= str(on) <= days["last"]:
+        return f"I don't have the trains for {day}.", None
+    by = q.clock if q.clock and re.search(r"\b(by|before)\s+(about |around )?\d", q.text) else None
+    r = api.ahead(origin=s.o, dest=s.d, on=on, at=q.clock or "00:00", by=by)
+    link = {"text": "See that day", "href": f"#/ahead?from={s.o}&to={s.d}&on={on}"}
+    names = f"{r['from']['name']} to {r['to']['name']}"
+    if r["first"] is None:
+        said = f"I can't find a way from {names} on {day}, direct or with up to two changes."
+        if r["next_day"]:
+            then = date.fromisoformat(r["next_day"])
+            said += f" The next day I can find one is {then:%A} {then.day} {then:%B}."
+            link = {"text": "See that day", "href": f"#/ahead?from={s.o}&to={s.d}&on={then}"}
+        return said, link
+
+    def one(j: dict) -> str:
+        bus = " by bus" if all(x["bus"] for x in j["legs"]) else ", part of it by bus" if any(x["bus"] for x in j["legs"]) else ""  # fmt: skip
+        via = f" ({j['change']})" if j["change"] else ""
+        return f"{_hm(j['departure'])}, arriving {_hm(j['arrival'])}{via}{bus}"
+
+    note = f" That's the timetable from {_date(r['made'])}, so check again nearer the time."
+    if by:
+        link["href"] += f"&by={by}"
+        if not r["journeys"]:
+            return f"I can't find a way from {names} that gets there by {by} on {day}.{note}", link
+        j = r["journeys"][0]
+        t = j["in_time"]
+        past = f" That train was in time for {by} on {t['made']} of the last {t['days']} {t['day_kind']}s." if t else ""  # fmt: skip
+        return f"To get from {names} by {by} on {day}, the latest one leaves at {one(j)}.{past}{note}", link  # fmt: skip
+    if re.search(r"\blast\b", q.text):
+        every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60)
+        return f"The last one from {names} on {day} leaves at {one(every[-1])}.{note}", link
+    if re.search(r"\bfirst\b", q.text) or not r["journeys"]:
+        every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60)
+        return f"The first one from {names} on {day} leaves at {one(every[0])}.{note}", link
+    if not q.clock:
+        r = api.ahead(origin=s.o, dest=s.d, on=on, at="06:00", by=None)
+        span = f"From {_hm(r['first'])} to {_hm(r['last'])}. "
+        few = r["journeys"][:2]
+        return f"Yes, trains run from {names} on {day}. {span}For example: {'; '.join(one(j) for j in few)}.{note}", link  # fmt: skip
+    return f"{names} on {day}: {'; '.join(one(j) for j in r['journeys'][:3])}.{note}", link
+
+
+def _date(iso: str) -> str:
+    d = date.fromisoformat(iso)
+    return f"{d.day} {d:%B}"
+
+
+def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | None = None, after: int | None = None) -> dict:  # fmt: skip
     now = api.clock().now()
     q = read(text, api.all_stations())
+    named = {x for x in (q.origin, q.dest, q.place) if x}
+    if again in dict(ABOUT) and (q.about is None or (q.about == "next" and named)):
+        q.about = again  # the answer to "which ticket?"
+    ticket, many = None, []
+    if tickets and q.about not in (None, "next", "booking"):
+        fits = T.pick(tickets, page.get("mine"), named, q.clock)
+        ticket, many = (fits[0], []) if len(fits) == 1 else (None, fits)
+        if ticket:
+            page = {k: ticket[k] for k in ("mine", "from", "to")}
+            q.origin = q.dest = q.clock = None  # they named the ticket, and it says the rest
     s = Asked(api, q, page, now)
     out = {
         "about": q.about,
         "answer": None,
         "links": [],
         "page": {},
+        "after": None,  # when the last train spoken of leaves
         "freshness": api.freshness(now),
     }
 
@@ -357,10 +478,72 @@ def reply(api, text: str, page: dict) -> dict:
         out.update(answer=answer, links=[x for x in links if x], page=page)
         return out
 
+    missing = next((said for rule, said in NOT_HERE if re.search(rule, q.text)), None)
+    if missing and q.about in (None, "booking", "where", "arrive", "next"):
+        at = q.place or q.origin or q.dest
+        name = at and api.board().station_name(at)
+        slug = name and re.sub(r"[^a-z0-9]+", "-", re.sub(r"\s*\(.*\)|'", "", name.lower())).strip(
+            "-"
+        )
+        where = "https://www.nationalrail.co.uk/" + (f"stations/{slug}/" if slug and "station" in missing else "stations/" if "station" in missing else "journey-planner/")  # fmt: skip
+        return done(f"{missing} National Rail may.", {"text": "National Rail", "href": where})
+    on = day_asked(q.text, datetime.fromtimestamp(now, LONDON).date())
+    if on and q.about not in ("claim", "ticket", "booking"):
+        if q.unsure and not (q.origin and q.dest):
+            return done(q.unsure)
+        said, link = _ahead(api, s, on)
+        return done(said, link)
+    if re.search(NEARBY, q.text):
+        return done("On the Plan page, tap the target in the From box and I'll list the stations near you.", {"text": "Plan a journey", "href": "#/"})  # fmt: skip
+    if re.search(OFF_TOPIC, q.text) and not s.trains and not (q.origin or q.dest):
+        return done(NO_IDEA)
+    if re.search(LATER, q.text) and s.o and s.d and (after or s.trains):
+        if s.trains:
+            mine = next((c for c in s.trains[0]["calls"] if c["crs"] == s.o and c["dep"]), None)
+            after = api.best(mine, "dep") if mine else after
+        after = min(max(after or now, now), now + 86400)
+        see = {"text": "See all of them", "href": f"#/search?from={s.o}&to={s.d}"}
+        rows = api.find_trains(s.o, s.d, None, (after - now) // 60 + 180, now, 60)
+        x = next((x for x in rows if api.best(x[1], "dep") > after), None)
+        if x is None:
+            return done("I can't find another direct train in the 3 hours after that.", see)
+        t2, a2, z2 = x
+        leaves = api.best(a2, "dep")
+        if a2["cancelled"] or z2["cancelled"]:
+            said = f"After that is the {_hm(leaves)}, but it's cancelled. Ask again for the one after it."
+        else:
+            plat = f", platform {a2['dep_plat']}" if a2["dep_plat"] else ""
+            said = f"After that is the {_hm(leaves)}{plat}, arriving {_hm(api.best(z2, 'arr'))}."
+        s.ident, s.trains = None, []
+        done(said, {"text": "See this train", "href": f"#/train/{t2['rid']}?from={s.o}&to={s.d}"})
+        return {**out, "after": leaves}
+    if re.search(MISSED, q.text):
+        if not (s.o and s.d):
+            return done("Tell me where you're going from and to, and I'll find the next train.")
+        found = [x for x in api.find_trains(s.o, s.d, None, 120, now, 4) if not x[1]["cancelled"] and x[0]["rid"] != (s.ident or "")[:15]]  # fmt: skip
+        see = {"text": "See all of them", "href": f"#/search?from={s.o}&to={s.d}"}
+        if not found:
+            return done("I can't find another direct train in the next 2 hours. Look at journeys with a change.", see)  # fmt: skip
+        t2, a2, z2 = found[0]
+        plat = f", platform {a2['dep_plat']}" if a2["dep_plat"] else ""
+        out["after"] = api.best(a2, "dep")
+        return done(
+            f"The next one leaves at {_hm(api.best(a2, 'dep'))}{plat} and gets in about {_hm(api.best(z2, 'arr'))}. Some tickets only work on the train you booked, so show yours to staff before you get on. If another late or cancelled train made you miss it, tell them that.",
+            see,
+        )
     if q.about is None:
         return done(NO_IDEA)
     if q.about == "booking":
-        return done(CANT_SEE)
+        if not tickets:
+            return done(CANT_SEE)
+        n = len(tickets)
+        return done(
+            f"You have {n} demo ticket{'s' if n > 1 else ''}: {'; '.join(_ticket_name(api, t) for t in tickets)}. A demo ticket has no seat and can't be used to travel. I can't see tickets you bought anywhere else.",
+            {"text": "See your tickets", "href": "#/tickets"},
+        )
+    if len(many) > 1:
+        out.update(again=q.about, choices=[f"{_ticket_name(api, t)[4:]}" for t in many])
+        return done("Which ticket do you mean?")
     if q.unsure and not (q.origin and q.dest) and not s.trains:
         return done(q.unsure)
     t = s.train()
@@ -389,14 +572,34 @@ def reply(api, text: str, page: dict) -> dict:
     ):
         if not s.o:
             return done("From which station?")
+        if s.d and re.search(r"\blast (train|one|service)", q.text):
+            end = (
+                api.uk_time(f"{datetime.fromtimestamp(now - 4 * 3600, LONDON).date()}T04:00")
+                + 86400
+            )
+            rows = api.board().timetable(s.o, s.d, now, end, now)
+            if rows:
+                x = max(rows, key=lambda r: r["dep"])
+                return done(f"The last direct train today is the {_hm(x['dep'])}, due in at {_hm(x['arr'])}. The page also shows ways with a change.", {"text": "Last trains", "href": f"#/last?from={s.o}&to={s.d}"})  # fmt: skip
         found = api.find_trains(s.o, s.d, None, 120, now, 3)
         names = api.board().station_name(s.o), s.d and api.board().station_name(s.d)
+        buses = api.buses_out(s.o, s.d, now, now + 7200, now)
+        if not found and buses:
+            when = ", ".join(f"{_hm(x['departure'])} to {x['to']}" for x in buses[:3])
+            return done(
+                f"No direct trains in the next 2 hours, but buses are replacing them from {names[0]}: {when}. Buses send no live times, so leave extra time.",
+                s.d and {"text": "See all of them", "href": f"#/search?from={s.o}&to={s.d}"},
+            )
         if not found:
             if s.d:
                 said, pick = _switch(s)
+                days = api.ahead_days(now)
+                if pick is None and days:
+                    said += " Ask me about another day, like “tomorrow”."
                 return done(said, pick and _link(pick, s.o, s.d))
             return done(f"I can't find a train from {names[0]} in the next 2 hours.")
         bits = []
+        out["after"] = api.best(found[-1][1], "dep")
         for x, a, z in found:
             how = (
                 "cancelled"
@@ -405,7 +608,8 @@ def reply(api, text: str, page: dict) -> dict:
                 + (f", platform {a['dep_plat']}" if a["dep_plat"] else "")
             )
             bits.append(f"{_hm(api.best(a, 'dep'))} to {_name(x['calls'][-1])} ({how})")
-        return done(f"Next from {names[0]}{' to ' + names[1] if s.d else ''}: {'; '.join(bits)}.",
+        return done(f"Next from {names[0]}{' to ' + names[1] if s.d else ''}: {'; '.join(bits)}."
+                    + (" Buses are replacing some trains here too." if buses else ""),
                     s.d and {"text": "See all of them", "href": f"#/search?from={s.o}&to={s.d}"})  # fmt: skip
     if q.about == "claim":
         if not t:
@@ -413,17 +617,8 @@ def reply(api, text: str, page: dict) -> dict:
                 "You may be owed money if you arrived late. Claim from the company whose train made you late. Open your train here and I'll work out the delay for you."
             )
         o, d = s.o or t["calls"][0]["crs"], s.d or s.trains[-1]["calls"][-1]["crs"]
-        c = api.claim(mine=s.ident or t["rid"], origin=o, dest=d)
-        head = (
-            f"You got to {c['to']} {c['late_min']} minutes late. "
-            if c["late_min"] is not None
-            else "The journey isn't finished, so I don't know the delay yet. "
-        )
-        return done(
-            head + c["rule"]["text"],
-            c["rule"]["url"]
-            and {"text": f"{c['rule']['company']}'s claim page", "href": c["rule"]["url"]},
-        )
+        said, links = _claim(s, o, d, s.ident or t["rid"], ticket)
+        return done(said, *links)
     if q.about == "switch" and s.o and s.d or (q.about == "switch" and t):
         said, pick = _switch(s)
         return done(said, pick and s.o and s.d and _link(pick, s.o, s.d))
@@ -507,12 +702,17 @@ def reply(api, text: str, page: dict) -> dict:
             if left
             else "It has finished its journey."
         )
-    return done(_arrive(s, t) if q.about == "arrive" else _where(s, t))
+    text = _arrive(s, t) if q.about == "arrive" else _where(s, t)
+    if ticket:
+        c = api.claim(mine=ticket["mine"], origin=ticket["from"], dest=ticket["to"])
+        if c["rule"]["share"]:  # they may not know that they can ask
+            text += " That's late enough to claim for. Ask me about a refund and I'll work it out."
+    return done(text)
 
 
-def answer(api, text: str, page: dict) -> dict:
+def answer(api, text: str, page: dict, tickets: list[dict] = (), again: str | None = None, after: int | None = None) -> dict:  # fmt: skip
     try:
-        return reply(api, text, page)
+        return reply(api, text, page, tickets, again, after)
     except HTTPException as e:  # a refusal from the train data is an answer too
         return {
             "about": None,

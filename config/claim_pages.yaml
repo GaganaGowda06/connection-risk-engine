@@ -1,0 +1,34 @@
+# Where each company takes Delay Repay claims, by Darwin TOC code. The addresses are the links on
+# National Rail's own page, read on the checked date. A link says nothing about how much a company
+# pays: that is in delay_repay.yaml, and only for companies whose rules have been read. LM is two
+# companies, so it has two pages.
+source_url: https://www.nationalrail.co.uk/help-and-assistance/compensation-and-refunds/
+checked: 2026-12-25
+pages:
+  AW: [[Transport for Wales, "https://delayrepay.trc.cymru/"]]
+  CC: [[c2c, "https://www.c2c-online.co.uk/help-feedback/delay-repay/"]]
+  CH: [[Chiltern Railways, "https://chilternrailways.delayrepaycompensation.com/"]]
+  EM: [[East Midlands Railway, "https://www.eastmidlandsrailway.co.uk/help-manage/manage/make-a-delay-repay-claim"]]
+  GC: [[Grand Central, "https://www.grandcentralrail.com/help/refunds-and-compensation"]]
+  GN: [[Great Northern, "https://www.greatnorthernrail.com/help-and-support/delay-repay-compensation"]]
+  GR: [[LNER, "https://www.lner.co.uk/support/delay-repay/"]]
+  GW: [[Great Western Railway, "https://www.gwr.com/help-and-support/refunds-and-compensation/delay-repay"]]
+  GX: [[Gatwick Express, "https://www.gatwickexpress.com/help-and-support/delay-repay-compensation"]]
+  HT: [[Hull Trains, "https://www.hulltrains.co.uk/support-and-contact/refunds-and-compensation"]]
+  LD: [[Lumo, "https://delayrepay.lumo.co.uk/en/login?loginTarget=%2F"]]
+  LE: [[Greater Anglia, "https://greateranglia.delayrepaycompensation.com/"]]
+  LM:
+    - [London Northwestern Railway, "https://londonnorthwesternrailway.delayrepaycompensation.com/index.cfm"]
+    - [West Midlands Railway, "https://www.westmidlandsrailway.co.uk/about-us/delay-repay"]
+  LO: [[London Overground, "https://tfl.gov.uk/fares/refunds-and-replacements/overground-and-elizabeth-line-delays"]]
+  ME: [[Merseyrail, "https://www.merseyrail.org/help-support/refunds-and-compensation/delay-compensation-for-single-and-return-tickets/"]]
+  NT: [[Northern, "https://delayrepay.northernrailway.co.uk/"]]
+  SE: [[Southeastern, "https://delayrepay.southeasternrailway.co.uk/"]]
+  SN: [[Southern, "https://www.southernrailway.com/help-and-support/delay-repay-compensation"]]
+  SR: [[ScotRail, "https://www.scotrail.co.uk/plan-your-journey/our-delay-repay-guarantee"]]
+  SW: [[South Western Railway, "https://www.southwesternrailway.com/contact-and-help/delay-repay"]]
+  TL: [[Thameslink, "https://delayrepay.thameslinkrailway.com/"]]
+  TP: [[TransPennine Express, "https://www.tpexpress.co.uk/help/delay-repay-compensation"]]
+  VT: [[Avanti West Coast, "https://www.avantiwestcoast.co.uk/help-and-support/delay-repay"]]
+  XC: [[CrossCountry, "https://www.crosscountrytrains.co.uk/help-support/delay-repay"]]
+  XR: [[Elizabeth line, "https://tfl.gov.uk/fares/refunds-and-replacements/overground-and-elizabeth-line-delays"]]

@@ -1,7 +1,7 @@
 // The app's other pages: saved journeys, station boards, how a route usually runs, the last way
 // home and trouble across the network. Everything saved stays in this browser.
 import {
-  Problem, alertsOff, best, chanceChip, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platform, shortState, stateOf, stationField, store, timeOf, wakeNow,
+  Problem, alertsOff, best, busList, busNote, chanceChip, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platform, shortState, stateOf, stationField, store, timeOf, wakeNow,
 } from "./app.js";
 
 // ---- what is kept on this device
@@ -37,9 +37,18 @@ const isOld = (r) => nowMs() - Date.parse(`${r.last_day}T12:00:00Z`) > 14 * 864e
 
 export function recordLine(r) {
   if (!r) return null;
-  const poor = r.on_time / r.days < 0.5;
-  return h("span", { class: `small ${poor ? "late" : "soft"}` }, isOld(r) ? `On time ${r.on_time} of ${r.days} ${r.day_kind}s up to ${shortDay(r.last_day)}` : `On time ${r.on_time} of the last ${r.days} ${r.day_kind}s`,
-    r.cancelled / r.days >= 0.05 && `, cancelled ${r.cancelled}`);
+  const v = trackRecord(r);
+  return h("span", { class: "small runs" }, h("b", { class: v.tone }, v.word), h("span", { class: "soft" }, `${v.text}${isOld(r) ? `, up to ${shortDay(r.last_day)}` : ""}`));
+}
+
+// one word that can be read at a glance, then the count behind it as "days in 10"
+export function trackRecord(r) {
+  const good = r.on_time / r.days;
+  const [word, tone] = good >= 0.85 ? ["Usually on time", "go"] : good >= 0.65 ? ["Mostly on time", "go"] : good >= 0.45 ? ["Often late", "care"] : ["Usually late", "stop"];
+  const tens = Math.round(good * 10);
+  const gone = r.cancelled / r.days;
+  return { word: gone >= 0.15 ? "Often cancelled" : word, tone: gone >= 0.15 ? "stop" : tone,
+    text: `On time ${tens === 0 ? "less than 1 day" : tens === 1 ? "1 day" : `${tens} days`} in 10${gone >= 0.08 ? `, cancelled 1 in ${Math.round(1 / gone)}` : ""}` };
 }
 
 const shortDay = (d) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00Z`));
@@ -53,14 +62,16 @@ export function recordCard(r, at) {
     return bar;
   });
   const crew = r.cancelled_for_crew;
-  return h("section", { class: "card" }, h("h3", {}, "This train's record"),
-    h("p", {}, `It reached ${at} on time on `, h("b", {}, `${r.on_time} of ${r.days}`), ` ${r.day_kind}s.`, r.very_late > 0 && ` It was 15 or more minutes late on ${r.very_late}.`,
-      r.cancelled > 0 ? ` It was cancelled on ${r.cancelled}${crew ? `, ${crew === r.cancelled && crew > 1 ? "all" : crew} for lack of crew` : ""}.` : " It was never cancelled."),
-    h("div", { class: "days", "aria-hidden": "true" }, bars),
-    h("p", { class: "small soft daykey" }, h("span", {}, shortDay(r.strip[0].day)), h("span", {}, shortDay(r.strip.at(-1).day))),
-    h("p", { class: "small soft" }, "Taller is later. Outlined is cancelled."),
+  const v = trackRecord(r);
+  const counts = [["fine", r.on_time, "on time"], ["slow", r.late - r.very_late, "5 to 14 min late"], ["very", r.very_late, "15+ min late"], ["gone", r.cancelled, "cancelled"]].filter(([, n]) => n > 0);
+  return h("section", { class: "card" }, h("h3", {}, "Is this train usually on time?"),
+    h("p", { class: `big2 ${v.tone}` }, v.word),
+    h("p", {}, r.usual_late_min >= 5 && `On a typical day it gets to ${at} about ${r.usual_late_min} minutes late. `, `The last ${r.days} ${r.day_kind}s we have went like this:`),
+    h("div", { class: "stack tall", "aria-hidden": "true" }, counts.map(([k, n]) => { const i = h("i", { class: k }); i.style.width = `${(100 * n) / r.days}%`; return i; })),
+    h("ul", { class: "tally" }, counts.map(([k, n, t]) => h("li", {}, h("i", { class: k }), h("b", {}, n), h("span", {}, t)))),
+    crew > 0 && h("p", { class: "small soft" }, `${crew === r.cancelled ? (crew > 1 ? "All the cancellations were" : "The cancellation was") : `${crew} of the cancellations were`} for lack of crew.`),
     r.reasons.length > 0 && h("p", { class: "small" }, "Reasons given most: ", r.reasons.map((x) => `${x.text} (${x.n})`).join(", "), "."),
-    h("details", {}, h("summary", {}, `Day by day, last ${r.strip.length}`), h("ul", { class: "plainlist small" }, [...r.strip].reverse().map((d) => h("li", {}, h("b", {}, shortDay(d.day)), ` ${howLate(d)}`, d.why && h("span", { class: "soft" }, `, because of ${d.why}`))))));
+    h("details", {}, h("summary", {}, `Day by day, last ${r.strip.length}`), h("div", { class: "days", "aria-hidden": "true" }, bars), h("p", { class: "small soft daykey" }, h("span", {}, shortDay(r.strip[0].day)), h("span", {}, shortDay(r.strip.at(-1).day))), h("p", { class: "small soft" }, "Taller is later. Outlined is cancelled."), h("ul", { class: "plainlist small" }, [...r.strip].reverse().map((d) => h("li", {}, h("b", {}, shortDay(d.day)), ` ${howLate(d)}`, d.why && h("span", { class: "soft" }, `, because of ${d.why}`))))));
 }
 
 // ---- home: saved journeys with their next trains
@@ -193,7 +204,8 @@ export async function boardPage(q) {
           h("b", { class: off && "was" }, hm(t.stop.planned)),
           h("span", {}, h("b", {}, t.other_end.name), h("span", { class: "small soft" }, t.operator, t.coaches && `, ${t.coaches} coaches`), t.why?.text && h("span", { class: "small soft" }, `Because of ${t.why.text}`)),
           h("span", { class: "right small" }, platform(t.stop) && h("span", { class: "plat" }, platform(t.stop).replace("Platform ", "Plat ")), stateOf(t.stop))));
-      })) : h("p", { class: "soft" }, "Nothing in the next two hours."),
+      })) : h("p", { class: "soft" }, d.buses.length ? "No trains in the next two hours." : "Nothing in the next two hours."),
+      d.buses.length > 0 && [h("h2", {}, "Buses replacing trains"), busList(d.buses, true), h("p", { class: "small soft" }, busNote)],
       next && h("p", {}, h("a", { class: "button quiet", href: to(code, kind, next.slice(0, 16)) }, "Later trains"))];
   });
 }
@@ -257,7 +269,7 @@ export async function savedPage() {
       await globalThis.caches?.delete("answers");
       wakeNow();
     } }, "Clear everything saved"),
-    h("h2", {}, "About"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")))]);
+    h("h2", {}, "More"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/network" }, "Trouble across the network now")), h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")))]);
 }
 
 // ---- the nearest stations, worked out here so that the position is never sent

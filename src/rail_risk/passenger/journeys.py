@@ -15,6 +15,7 @@ from rail_risk.repay import RepayError, load_rules
 
 ACCEPTANCE = Path("config/ticket_acceptance.yaml")
 REPAY = Path("config/delay_repay.yaml")
+CLAIM_PAGES = Path("config/claim_pages.yaml")
 CLEARLY_S = 300  # another train must still win by this much when it runs late
 LATE_S = 900
 
@@ -121,13 +122,19 @@ def repay_rules():
     return load_rules(REPAY)
 
 
+@lru_cache(maxsize=1)
+def claim_pages() -> dict:
+    return yaml.safe_load(CLAIM_PAGES.read_text())["pages"]
+
+
 def claim_rule(toc: str, name: str, late_min: int | None) -> dict:
     """The share of the ticket price the company's own page gives for a delay, when we have read
     that page. Never an amount, and never a guess for a company we have not checked."""
+    pages = [{"name": n, "url": u} for n, u in claim_pages().get(toc, [])]
     try:
         op = repay_rules().operator(toc)
     except RepayError:
-        return {"checked": False, "company": name, "url": None, "claim_within_days": None, "share": None,
+        return {"checked": False, "company": name, "url": pages[0]["url"] if len(pages) == 1 else None, "pages": pages, "claim_within_days": None, "share": None, "from_min": None,
                 "text": f"We haven't checked the rules for {name}. Some companies pay from 15 minutes late and some from 30, so look at the company's Delay Repay page."}  # fmt: skip
     first = op.tiers[0].from_min
     tier = next((t for t in reversed(op.tiers) if late_min is not None and late_min >= t.from_min), None)  # fmt: skip
@@ -137,5 +144,5 @@ def claim_rule(toc: str, name: str, late_min: int | None) -> dict:
         text = f"{op.name} pays from {first} minutes late, so this isn't enough to claim."
     else:
         text = f"For {late_min} minutes late, {op.name} pays {tier.share('single'):.0%} of a single ticket or {tier.share('return'):.1%} of a return.".replace(".0%", "%")  # fmt: skip
-    return {"checked": True, "company": op.name, "url": op.source_url, "claim_within_days": op.claim_window_days,
+    return {"checked": True, "company": op.name, "url": op.source_url, "pages": [{"name": op.name, "url": op.source_url}], "claim_within_days": op.claim_window_days, "from_min": first,
             "share": None if tier is None else {"single": tier.share("single"), "return": tier.share("return")}, "text": text}  # fmt: skip

@@ -33,10 +33,24 @@ _network: dict = {}
 
 
 def history(A) -> R.History | None:
-    h = getattr(A._local, "history", None)
-    if h is None and HISTORY.exists():
-        h = A._local.history = R.History(HISTORY)
-    return h
+    try:
+        made = HISTORY.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+    # each night's file takes the old one's place, so an open one has to be let go
+    if getattr(A._local, "history_of", None) != (HISTORY, made):
+        A._local.history, A._local.history_of = R.History(HISTORY), (HISTORY, made)
+    return A._local.history
+
+
+def past_days(A, leg: dict, arrival: str, on) -> tuple[list[tuple], str | None]:
+    """How a timetabled train did where it is left, on earlier days of the same kind, and the time
+    it is usually due there. On a day of changed times it runs a few minutes from its usual ones."""
+    h = history(A)
+    usual = h and h.usual_time(leg["to"], arrival[11:16], leg["toc"], leg["hc"])
+    return (
+        (h.past(leg["to"], usual, leg["toc"], leg["hc"], str(on)), usual) if usual else ([], None)
+    )
 
 
 def record(A, t: dict, call: dict, strip: bool = False) -> dict | None:
@@ -165,7 +179,8 @@ def add(app: FastAPI, A) -> None:
             if len(out) == limit:
                 break
         return {"station": {"crs": crs, "name": b.station_name(crs)}, "kind": kind, "searched_from": A.iso(lo),
-                "trains": out, "freshness": A.freshness(now)}  # fmt: skip
+                "trains": out, "buses": A.buses_out(crs, None, lo, hi, now) if kind == "dep" else [],
+                "freshness": A.freshness(now)}  # fmt: skip
 
     @app.get("/api/usual")
     def usual(

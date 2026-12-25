@@ -174,4 +174,5 @@ Next: live feed and hosting; National Rail's current reason wording.
 Built: the live board (`live.py`), the feed that fills it (`feed.py`), alerts to a closed phone (`push.py`), one command that runs all three (`run --live --go-live`), a container and hosting steps (`infra/HOSTING.md`).
 Evidence: recorded days, and the real feed on Christmas morning (83 trains). DECISIONS.md, 2026-12-25.
 Open: the live site on a normal weekday, a real iPhone, a server and a domain.
-Next: current reason wording from the feed's reference file; adding each live day to the train records.
+Added the same day: records to 2026-12-21 and a nightly step for new days, a crowd test, a self-check. Demo tickets with refund answers in the chat, and the chat on its own page.
+Next: an end date for the kept days, so that the nightly step can add them; current reason wording from the feed's reference file.
