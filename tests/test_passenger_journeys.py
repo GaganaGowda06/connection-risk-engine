@@ -6,12 +6,12 @@ import sqlite3
 import numpy as np
 import pandas as pd
 import pytest
-from tests.test_passenger import EARLY, GONE, IN, OUT, E, client, day  # noqa: F401
 
 from rail_risk.passenger import api as A
 from rail_risk.passenger import ask as K
 from rail_risk.passenger import journeys as J
 from rail_risk.passenger import past as H
+from test_passenger import EARLY, GONE, IN, OUT, E, client, day  # noqa: F401
 
 SURE = np.zeros(len(J.LEVELS))
 CHANGE = f"{IN}-{OUT}-BHM"

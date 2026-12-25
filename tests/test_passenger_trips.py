@@ -6,12 +6,12 @@ from datetime import date
 
 import numpy as np
 import pytest
-from tests.test_passenger import EARLY, GONE, IN, OUT, E, client, day  # noqa: F401
 
 from rail_risk.passenger import api as A
 from rail_risk.passenger import journeys as J
 from rail_risk.passenger import planner as P
 from rail_risk.passenger import turns as U
+from test_passenger import EARLY, GONE, IN, OUT, E, client, day  # noqa: F401
 
 CHANGE = f"{IN}-{OUT}-BHM"
 
