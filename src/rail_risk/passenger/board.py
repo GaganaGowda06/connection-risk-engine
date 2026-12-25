@@ -32,6 +32,9 @@ TABLES = {
         "rid TEXT, tpl TEXT, arr INT, dep INT, event TEXT, t INT, est INT, actual INT, "
         "delayed INT, plat TEXT, removed INT"
     ),
+    # why the train company says it is late, and how many coaches it has at a stop
+    "whys": "rid TEXT, t REAL, reason INT",
+    "coaches": "rid TEXT, tpl TEXT, t REAL, n INT",
     "stations": "crs TEXT PRIMARY KEY, name TEXT",
     "minutes": "m INTEGER PRIMARY KEY",
     # what the change model reads, with exact message times (score.py)
@@ -47,6 +50,8 @@ INDEXES = (
     "CREATE INDEX ix_visits_rid ON visits (rid, crs)",
     "CREATE INDEX ix_joins ON joins (a, z)",
     "CREATE INDEX ix_turns ON turns (z, tpl, t)",
+    "CREATE INDEX ix_whys ON whys (rid, t)",
+    "CREATE INDEX ix_coaches ON coaches (rid, t)",
     "CREATE INDEX ix_calls_rid ON calls (rid, seen)",
     "CREATE INDEX ix_trains_rid ON trains (rid, seen)",
     "CREATE INDEX ix_events_rid ON events (rid, t)",
@@ -64,7 +69,7 @@ POINT_COLS = ["rid", "seq", "tpl", "pt_arr", "pt_dep", "cancelled", "message_tim
 UPDATE_COLS = [
     "rid", "tpl", "event", "pt_arr", "pt_dep", "est", "actual", "delayed", "plat",
     "plat_suppressed", "suppressed", "actual_removed", "message_time", "wt_arr", "wt_dep",
-    "wt_pass",
+    "wt_pass", "loc_late_reason", "ts_late_reason", "length",
 ]  # fmt: skip
 LATE = """
   SELECT rid, tpl, event, epoch(message_time) AS t, epoch(actual) AS act,
@@ -150,6 +155,16 @@ def build(
                   FROM e)
                 SELECT rid, tpl, arr, dep, event, t, est, actual, delayed, plat, removed
                 FROM c WHERE was_h IS DISTINCT FROM now_h ORDER BY message_time"""),
+            "whys": _copy(con, out, "whys", """
+                WITH w AS (SELECT rid, message_time AS m, coalesce(ts_late_reason, loc_late_reason) AS why
+                  FROM u SEMI JOIN keep USING (rid)
+                  WHERE coalesce(ts_late_reason, loc_late_reason) IS NOT NULL)
+                SELECT rid, epoch(m), why FROM w
+                QUALIFY why IS DISTINCT FROM lag(why) OVER (PARTITION BY rid ORDER BY m)"""),
+            "coaches": _copy(con, out, "coaches", """
+                SELECT rid, tpl, epoch(message_time), length FROM u SEMI JOIN keep USING (rid)
+                WHERE length > 0 QUALIFY length IS DISTINCT FROM
+                  lag(length) OVER (PARTITION BY rid, tpl ORDER BY message_time)"""),
             "stations": _copy(con, out, "stations", """
                 SELECT crs, any_value(name) FROM st WHERE name IS NOT NULL
                   AND tpl IN (SELECT DISTINCT tpl FROM p WHERE pt_arr IS NOT NULL OR pt_dep IS NOT NULL)
@@ -274,14 +289,25 @@ class Board:
             "SELECT * FROM events WHERE rid = ? AND t <= ? ORDER BY t, rowid", (rid, now)
         ):
             latest[(e["tpl"], e["arr"], e["dep"], e["event"])] = e
+        cars = {
+            c["tpl"]: c["n"]
+            for c in self._all(
+                "SELECT tpl, n FROM coaches WHERE rid = ? AND t <= ? ORDER BY t, rowid", (rid, now)
+            )
+        }
+        why = self.con.execute(
+            "SELECT reason FROM whys WHERE rid = ? AND t <= ? ORDER BY t DESC, rowid DESC LIMIT 1",
+            (rid, now),
+        ).fetchone()
         for c in calls:
+            c["coaches"] = cars.get(c["tpl"])
             for ev in ("arr", "dep"):
                 e = latest.get((c["tpl"], c["arr"], c["dep"], ev), {})
                 c[f"{ev}_actual"] = None if e.get("removed") else e.get("actual")
                 c[f"{ev}_est"] = e.get("est")
                 c[f"{ev}_delayed"] = bool(e.get("delayed"))
                 c[f"{ev}_plat"] = e.get("plat")
-        return {**t[0], "calls": calls} if calls else None
+        return {**t[0], "late_reason": why and why[0], "calls": calls} if calls else None
 
     def joined(self, one: str, two: str, tpl: str, now: int) -> bool:
         """Whether the two trains join or split at the place, by the newest message about them."""
@@ -295,8 +321,9 @@ class Board:
     def previous(self, rid: str, tpl: str, now: int) -> str | None:
         """The trip this train's vehicle makes before it, by the newest message about the link."""
         r = self.con.execute(
-            "SELECT a, off FROM turns WHERE z = ? AND tpl = ? AND t <= ? ORDER BY t DESC, rowid DESC LIMIT 1",
-            (rid, tpl, now),
+            "SELECT a, off FROM turns WHERE z = ? AND tpl = ? AND t <= ? AND EXISTS (SELECT 1 FROM trains "
+            "WHERE trains.rid = turns.a AND seen <= ?) ORDER BY t DESC, rowid DESC LIMIT 1",
+            (rid, tpl, now, now),
         ).fetchone()
         return None if r is None or r["off"] else r["a"]
 
@@ -330,6 +357,19 @@ class Board:
             args += (now, now)
         rows = self.con.execute(sql + f"ORDER BY {col}, rid", args)
         return list(dict.fromkeys(r[0] for r in rows))
+
+    def timetable(self, o: str, d: str, lo: int, hi: int, now: int) -> list[dict]:
+        """Direct trains between two stations by the timetable alone: no live times, so a whole
+        day is quick to read."""
+        rows = self._all(
+            "SELECT v.rid, v.dep, z.arr, (SELECT toc FROM trains t WHERE t.rid = v.rid AND t.seen <= ? "
+            "ORDER BY t.seen DESC LIMIT 1) AS toc, (SELECT headcode FROM trains t WHERE t.rid = v.rid "
+            "AND t.seen <= ? ORDER BY t.seen DESC LIMIT 1) AS headcode FROM visits v JOIN visits z "
+            "ON z.rid = v.rid AND z.crs = ? AND z.arr > v.dep WHERE v.crs = ? AND v.dep BETWEEN ? AND ? "
+            "AND v.seen <= ? AND z.seen <= ? ORDER BY v.seen, z.seen, z.arr DESC",
+            (now, now, d, o, lo, hi, now, now),
+        )
+        return list({r["rid"]: r for r in rows}.values())  # its newest times win
 
     def close(self) -> None:
         self.con.close()

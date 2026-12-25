@@ -1,0 +1,286 @@
+// The app's other pages: saved journeys, station boards, how a route usually runs, the last way
+// home and trouble across the network. Everything saved stays in this browser.
+import {
+  Problem, alertsOff, best, chanceChip, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platform, shortState, stateOf, stationField, store, timeOf, wakeNow,
+} from "./app.js";
+
+// ---- what is kept on this device
+
+const same = (a, b) => a.from.crs === b.from.crs && a.to.crs === b.to.crs;
+const both = (a, b) => same(a, b) || same(a, { from: b.to, to: b.from });
+export const saved = () => store.get("journeys") || [];
+export const isSaved = (j) => saved().some((x) => both(x, j));
+export function save(j, on) {
+  const rest = saved().filter((x) => !both(x, j));
+  store.set("journeys", on ? [j, ...rest].slice(0, 8) : rest);
+}
+export function remember(j) {
+  store.set("recent", [j, ...(store.get("recent") || []).filter((x) => !same(x, j))].slice(0, 5));
+}
+
+export function saveButton(j) {
+  const words = () => (isSaved(j) ? "Saved" : "Save journey");
+  const b = h("button", { type: "button", class: "plain small", "aria-pressed": String(isSaved(j)), onclick: () => {
+    save(j, !isSaved(j));
+    b.setAttribute("aria-pressed", String(isSaved(j)));
+    b.replaceChildren(icon("save"), words());
+  } }, icon("save"), words());
+  return b;
+}
+
+const link = (path, j, extra = {}) => `#/${path}?${new URLSearchParams({ from: j.from.crs, to: j.to.crs, ...extra })}`;
+
+// ---- a train's own record
+
+// past days that ended a while ago are not "the last" ones
+const isOld = (r) => nowMs() - Date.parse(`${r.last_day}T12:00:00Z`) > 14 * 864e5;
+
+export function recordLine(r) {
+  if (!r) return null;
+  const poor = r.on_time / r.days < 0.5;
+  return h("span", { class: `small ${poor ? "late" : "soft"}` }, isOld(r) ? `On time ${r.on_time} of ${r.days} ${r.day_kind}s up to ${shortDay(r.last_day)}` : `On time ${r.on_time} of the last ${r.days} ${r.day_kind}s`,
+    r.cancelled / r.days >= 0.05 && `, cancelled ${r.cancelled}`);
+}
+
+const shortDay = (d) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" }).format(new Date(`${d}T12:00:00Z`));
+const howLate = (d) => (d.cancelled ? "Cancelled" : d.late_min >= 5 ? `${mins(d.late_min)} late` : "On time");
+
+export function recordCard(r, at) {
+  if (!r) return null;
+  const bars = r.strip.map((d) => {
+    const bar = h("i", { class: d.cancelled ? "gone" : d.late_min >= 15 ? "very" : d.late_min >= 5 ? "slow" : "fine" });
+    bar.style.height = d.cancelled ? "100%" : `${Math.max(8, Math.min(100, (100 * d.late_min) / 30))}%`;
+    return bar;
+  });
+  const crew = r.cancelled_for_crew;
+  return h("section", { class: "card" }, h("h3", {}, "This train's record"),
+    h("p", {}, `It reached ${at} on time on `, h("b", {}, `${r.on_time} of ${r.days}`), ` ${r.day_kind}s.`, r.very_late > 0 && ` It was 15 or more minutes late on ${r.very_late}.`,
+      r.cancelled > 0 ? ` It was cancelled on ${r.cancelled}${crew ? `, ${crew === r.cancelled && crew > 1 ? "all" : crew} for lack of crew` : ""}.` : " It was never cancelled."),
+    h("div", { class: "days", "aria-hidden": "true" }, bars),
+    h("p", { class: "small soft daykey" }, h("span", {}, shortDay(r.strip[0].day)), h("span", {}, shortDay(r.strip.at(-1).day))),
+    h("p", { class: "small soft" }, "Taller is later. Outlined is cancelled."),
+    r.reasons.length > 0 && h("p", { class: "small" }, "Reasons given most: ", r.reasons.map((x) => `${x.text} (${x.n})`).join(", "), "."),
+    h("details", {}, h("summary", {}, `Day by day, last ${r.strip.length}`), h("ul", { class: "plainlist small" }, [...r.strip].reverse().map((d) => h("li", {}, h("b", {}, shortDay(d.day)), ` ${howLate(d)}`, d.why && h("span", { class: "soft" }, `, because of ${d.why}`))))));
+}
+
+// ---- home: saved journeys with their next trains
+
+// a commute shows the way back in the afternoon
+const facing = (j) => (j.flip && Number(hm(new Date(nowMs()).toISOString()).slice(0, 2)) >= 13 ? { ...j, from: j.to, to: j.from } : j);
+
+export async function nextTrains() {
+  return Promise.all(saved().slice(0, 4).map(async (k) => {
+    const j = facing(k);
+    const ask = { from: j.from.crs, to: j.to.crs };
+    const t = await maybe(get("trains", { ...ask, limit: 3 }));
+    const c = t && !t.trains.length ? await maybe(get("changes", ask)) : null;
+    return { j, trains: t?.trains || null, changes: c?.changes.slice(0, 3) || [] };
+  }));
+}
+
+export function savedCard({ j, trains, changes }) {
+  const row = (href, a, z, right) => h("li", {}, h("a", { href }, h("span", {}, h("b", {}, timeOf(a)), h("span", { class: "soft" }, ` to ${hm(best(z))}`)), h("span", { class: "small" }, right)));
+  const none = trains === null ? "We can't reach the train data." : "Nothing in the next two hours.";
+  return h("section", { class: "card go-card" },
+    h("div", { class: "cardtop" }, h("h3", {}, h("a", { href: link("search", j) }, `${j.from.name} to ${j.to.name}`)),
+      h("button", { type: "button", class: "plain icon", "aria-label": `Swap to ${j.to.name} to ${j.from.name}`, onclick: () => {
+        store.set("journeys", saved().map((x) => (both(x, j) ? { ...x, from: j.to, to: j.from, flip: false } : x)));
+        wakeNow();
+      } }, icon("swap"))),
+    trains?.length ? h("ul", { class: "next3" }, trains.map((t) => row(`#/train/${t.rid}?${new URLSearchParams({ from: j.from.crs, to: j.to.crs })}`, t.departure, t.arrival, [shortState(t.departure), platform(t.departure) && h("span", { class: "plat" }, platform(t.departure).replace("Platform ", "Plat "))])))
+      : changes.length ? h("ul", { class: "next3" }, changes.map((c) => row(`#/change?${new URLSearchParams({ inbound: c.inbound_rid, outbound: c.outbound_rid, hub: c.hub.crs, from: j.from.crs, to: j.to.crs })}`, c.start, c.finish, c.chance_of_making_it === null ? `change at ${c.hub.name}` : `${percent(c.chance_of_making_it)} to make the change`)))
+        : h("p", { class: "small soft" }, none));
+}
+
+export function recents() {
+  const r = (store.get("recent") || []).filter((j) => !isSaved(j));
+  return r.length > 0 && [h("h2", {}, "Recent searches"), h("ul", { class: "links" }, r.map((j) => h("li", {}, h("a", { href: link("search", j) }, `${j.from.name} to ${j.to.name}`))))];
+}
+
+// ---- the three views of one route
+
+export function routeTabs(d, on) {
+  const j = { from: d.from, to: d.to };
+  return h("nav", { class: "views", "aria-label": "This journey" }, [["search", "Trains"], ["usual", "Usually"], ["last", "Last trains"]].map(([p, t]) => h("a", { href: link(p, j), "aria-current": p === on && "page" }, t)));
+}
+
+const bands = [["before 10:00", 4, 10], ["from 10:00 to 16:00", 10, 16], ["from 16:00 to 19:00", 16, 19], ["after 19:00", 19, 28]];
+const oneIn = (p) => (p >= 0.4 ? `${Math.round(p * 100)} in 100` : `1 in ${Math.round(1 / p)}`);
+
+// the sentence that the chart is there to show
+function headline(hours) {
+  const said = bands.map(([name, a, z]) => {
+    const at = hours.filter((x) => { const k = x.hour < 4 ? x.hour + 24 : x.hour; return k >= a && k < z; });
+    const n = at.reduce((s, x) => s + x.days, 0);
+    return { name, n, bad: at.reduce((s, x) => s + x.very_late + x.cancelled, 0) / (n || 1) };
+  }).filter((x) => x.n >= 40).sort((a, b) => b.bad - a.bad);
+  if (said.length < 2 || said[0].bad < 0.03) return null;
+  const [w, b] = [said[0], said.at(-1)];
+  const start = w.name[0].toUpperCase() + w.name.slice(1);
+  return `${start}, about ${oneIn(w.bad)} trains ${w.bad >= 0.4 ? "are" : "is"} cancelled or 15 or more minutes late. ${b.name[0].toUpperCase() + b.name.slice(1)} it's ${b.bad < 0.01 ? "fewer than 1 in 100" : `about ${oneIn(b.bad)}`}.`;
+}
+
+export async function usualPage(q) {
+  await live(() => get("usual", { from: q.get("from"), to: q.get("to") }), (d) => {
+    document.title = `${d.from.name} to ${d.to.name}: how it usually runs`;
+    const top = [h("h1", {}, `${d.from.name} to ${d.to.name}`), routeTabs(d, "usual")];
+    if (!d.trains.length) return [...top, h("p", {}, `We don't have enough past ${d.day_kind}s of direct trains here to say how it usually runs.`)];
+    const share = (x, k) => (100 * x[k]) / x.days;
+    const hour = (x) => {
+      const parts = [["fine", share(x, "on_time")], ["slow", share(x, "late") - share(x, "very_late")], ["very", share(x, "very_late")], ["gone", share(x, "cancelled")]];
+      const bar = h("span", { class: "stack", "aria-hidden": "true" }, parts.map(([k, v]) => { const i = h("i", { class: k }); i.style.width = `${v}%`; return i; }));
+      return h("li", {}, h("b", {}, `${String(x.hour).padStart(2, "0")}:00`), bar, h("span", {}, `${Math.round(share(x, "on_time"))}%`, h("span", { class: "sr" }, ` on time, ${Math.round(share(x, "very_late"))}% 15 or more minutes late, ${Math.round(share(x, "cancelled"))}% cancelled`)));
+    };
+    const known = d.trains.filter((t) => t.record.days >= 20);
+    const good = (t) => t.record.on_time / t.record.days;
+    const ranked = [...known].sort((a, b) => good(b) - good(a));
+    const row = (t) => h("li", {}, h("a", { href: `#/train/${t.rid}?${new URLSearchParams({ from: d.from.crs, to: d.to.crs })}` }, h("b", {}, `${hm(t.departure)} to ${hm(t.arrival)}`), h("span", { class: "small soft" }, t.operator), recordLine(t.record)));
+    const say = headline(d.hours);
+    return [...top,
+      h("section", { class: "card" }, h("h2", {}, say || "Most trains here run close to time"),
+        h("ul", { class: "hours" }, h("li", { class: "small soft" }, h("span", {}, "Leaves"), h("span", {}), h("span", {}, "On time")), d.hours.map(hour)),
+        h("ul", { class: "key swatches" }, [["fine", "On time"], ["slow", "5 to 14 min late"], ["very", "15 or more late"], ["gone", "Cancelled"]].map(([k, t]) => h("li", {}, h("i", { class: k }), t))),
+        h("p", { class: "small soft" }, `${d.journeys.toLocaleString("en-GB")} direct trains on ${d.day_kind}s from ${shortDay(d.first_day)} to ${shortDay(d.last_day)}, by when they got in. Less than 5 minutes late counts as on time.`)),
+      d.reasons.length > 0 && h("section", { class: "card" }, h("h3", {}, "Reasons given for cancellations"), h("ul", { class: "plainlist" }, d.reasons.map((r) => h("li", {}, `${r.text[0].toUpperCase()}${r.text.slice(1)}`, h("span", { class: "soft" }, `, ${r.n}`))))),
+      ranked.length >= 6 && [h("h2", {}, "Most reliable trains"), h("ul", { class: "links rich" }, ranked.slice(0, 4).map(row)), h("h2", {}, "Least reliable trains"), h("ul", { class: "links rich" }, ranked.slice(-4).reverse().map(row))],
+      h("details", { class: "again" }, h("summary", {}, `All ${d.trains.length} trains`), h("ul", { class: "links rich" }, d.trains.map(row)))];
+  });
+}
+
+export async function lastPage(q) {
+  await live(() => get("last", { from: q.get("from"), to: q.get("to") }), (d) => {
+    document.title = `Last trains, ${d.from.name} to ${d.to.name}`;
+    const top = [h("h1", {}, `${d.from.name} to ${d.to.name}`), routeTabs(d, "last")];
+    if (!d.last.length) return [...top, h("p", {}, "We can't find a later way there today, direct or with one change. Ask station staff.")];
+    const [end, before] = d.last;
+    const row = (x) => h("li", {}, h("a", { href: offerLink(x, d.from.crs, d.to.crs) }, h("b", {}, timeOf(x.departure), ` to ${hm(best(x.arrival))}`),
+      h("span", { class: "small soft" }, x.operators.join(", then "), x.hub ? `, changing at ${x.hub.name}` : ", direct"),
+      x.hub && x.chance_of_making_it !== null && h("span", { class: "small" }, `${percent(x.chance_of_making_it)} to make the change`)));
+    return [...top,
+      h("section", { class: "card pick" }, h("h2", { class: "leave" }, "The last one leaves at ", timeOf(end.departure)),
+        h("p", {}, end.hub ? `Change at ${end.hub.name}. ` : "It's direct. ", `Due in at ${hm(end.arrival.planned)}. We can't see another after it, so a cancellation or a missed change could leave you stuck.`),
+        before && h("p", {}, h("b", {}, `Aim for the ${hm(before.departure.planned)}`), ` and you still have the ${hm(end.departure.planned)} to fall back on.`)),
+      h("h2", {}, "The last trains today"), h("ul", { class: "links rich" }, d.last.map(row)),
+      h("p", { class: "small soft" }, "Direct trains, and journeys with one change that should work at least 8 times in 10. Check with staff before you rely on the very last one.")];
+  });
+}
+
+// ---- station boards
+
+export async function boardPage(q) {
+  const code = q.get("station") || store.get("station")?.crs;
+  const kind = q.get("kind") === "arr" ? "arr" : "dep";
+  const to = (crs, k = kind, at) => `#/board?${new URLSearchParams({ station: crs, kind: k, ...(at ? { at } : {}) })}`;
+  const field = stationField("station", "Station", store.get("station"), (s) => { store.set("station", s); go(to(s.crs)); });
+  const form = h("form", { class: "one", novalidate: true, onsubmit: async (e) => { e.preventDefault(); try { await field.settle(); } catch (x) { field.error(x.message); } } }, field.el, h("button", { type: "submit" }, "Show"));
+  if (!code) {
+    document.title = "Station boards";
+    return main.replaceChildren(h("h1", {}, "Station boards"), h("p", { class: "soft" }, "Every departure and arrival at any station in Great Britain."), form);
+  }
+  const at = q.get("at");
+  await live(() => get("board", { station: code, kind, at }), (d) => {
+    const dep = kind === "dep";
+    document.title = `${d.station.name} ${dep ? "departures" : "arrivals"}`;
+    store.set("station", d.station);
+    if (!field.get() || field.get().crs !== d.station.crs) if (document.activeElement !== field.input) field.set(d.station);
+    const next = d.trains.length >= 25 && d.trains.at(-1).stop.planned;
+    return [h("h1", {}, d.station.name), { keep: form },
+      h("nav", { class: "views", "aria-label": "Board" }, h("a", { href: to(code, "dep"), "aria-current": dep && "page" }, "Departures"), h("a", { href: to(code, "arr"), "aria-current": !dep && "page" }, "Arrivals")),
+      at && h("p", { class: "soft" }, `From ${hm(d.searched_from)}. `, h("a", { href: to(code) }, "Back to now")),
+      d.trains.length ? h("ul", { class: "wall" }, d.trains.map((t) => {
+        const off = t.stop.status === "cancelled";
+        return h("li", {}, h("a", { href: `#/train/${t.rid}${dep ? `?${new URLSearchParams({ from: code })}` : ""}` },
+          h("b", { class: off && "was" }, hm(t.stop.planned)),
+          h("span", {}, h("b", {}, t.other_end.name), h("span", { class: "small soft" }, t.operator, t.coaches && `, ${t.coaches} coaches`), t.why?.text && h("span", { class: "small soft" }, `Because of ${t.why.text}`)),
+          h("span", { class: "right small" }, platform(t.stop) && h("span", { class: "plat" }, platform(t.stop).replace("Platform ", "Plat ")), stateOf(t.stop))));
+      })) : h("p", { class: "soft" }, "Nothing in the next two hours."),
+      next && h("p", {}, h("a", { class: "button quiet", href: to(code, kind, next.slice(0, 16)) }, "Later trains"))];
+  });
+}
+
+// ---- trouble across the network
+
+export async function networkPage() {
+  await live(() => get("network"), (d) => {
+    document.title = "Trains across the country";
+    const pc = (n, of) => `${((100 * n) / (of || 1)).toFixed(n / (of || 1) < 0.1 ? 1 : 0)}%`;
+    const bad = (x) => (x.cancelled + x.late) / x.trains;
+    const big = d.companies.filter((x) => x.trains >= 10);
+    const row = (x) => {
+      const bar = h("span", { class: "stack", "aria-hidden": "true" }, [["fine", x.trains - x.late - x.cancelled], ["slow", x.late - x.very_late], ["very", x.very_late], ["gone", x.cancelled]].map(([k, v]) => { const i = h("i", { class: k }); i.style.width = `${(100 * v) / x.trains}%`; return i; }));
+      return h("li", {}, h("b", {}, x.operator), bar, h("span", { class: `small ${bad(x) >= 0.25 ? "late" : "soft"}` }, x.cancelled ? `${x.cancelled} cancelled, ` : "", `${x.late} of ${x.trains} late`));
+    };
+    // a share of a handful of trains says nothing, as on Christmas Day or at three in the morning
+    if (d.trains < 20) return [h("h1", {}, "Across the country now"), h("section", { class: "card" }, h("p", {}, d.trains === 0 ? "No trains are due to stop in the last hour or the next." : `Very few trains are running: ${d.trains} with a stop in the last hour or the next. ${d.late} ${d.late === 1 ? "is" : "are"} 5 or more minutes late and ${d.cancelled} cancelled.`), h("p", { class: "small soft" }, "This is usual in the middle of the night and on Christmas Day."))];
+    return [h("h1", {}, "Across the country now"),
+      h("section", { class: "card" }, h("dl", { class: "gap first" },
+        h("div", {}, h("dt", {}, "Cancelled"), h("dd", {}, pc(d.cancelled, d.trains))), h("div", {}, h("dt", {}, "5 or more late"), h("dd", {}, pc(d.late, d.trains))), h("div", {}, h("dt", {}, "15 or more late"), h("dd", {}, pc(d.very_late, d.trains)))),
+        h("p", { class: "small soft" }, h("br"), `Of ${d.trains.toLocaleString("en-GB")} trains with a stop in the last hour or the next. A train cancelled for part of its journey counts as cancelled.`)),
+      d.reasons.length > 0 && h("section", { class: "card" }, h("h3", {}, "Reasons being given"), h("ul", { class: "plainlist" }, d.reasons.map((r) => h("li", {}, `${r.text[0].toUpperCase()}${r.text.slice(1)}`, h("span", { class: "soft" }, `, ${r.n} trains`.replace(", 1 trains", ", 1 train"))))),
+        d.for_crew > 0 && h("p", { class: "small" }, `${d.for_crew} ${d.for_crew === 1 ? "train is" : "trains are"} cancelled or late because of train crew.`)),
+      h("h2", {}, "By company"), h("ul", { class: "companies" }, big.map(row)),
+      h("ul", { class: "key swatches" }, [["fine", "On time"], ["slow", "5 to 14 min late"], ["very", "15 or more late"], ["gone", "Cancelled"]].map(([k, t]) => h("li", {}, h("i", { class: k }), t)))];
+  });
+}
+
+// ---- everything saved, and putting the app on the phone
+
+let prompt = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); prompt = e; if (location.hash === "#/saved") wakeNow(); });
+const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+function installCard() {
+  if (installed()) return null;
+  const apple = /iPhone|iPad/.test(navigator.userAgent);
+  if (!prompt && !apple) return h("section", { class: "card" }, h("h3", {}, "Put this on your phone"), h("p", { class: "small" }, "Open this site on your phone, then choose Add to Home Screen from the browser's menu."));
+  return h("section", { class: "card" }, h("h3", {}, "Put this on your home screen"),
+    h("p", { class: "small" }, apple ? "Tap the Share button in Safari, then Add to Home Screen. It then opens like any other app." : "It opens like any other app, and shows the last times you saw when there's no signal."),
+    prompt && h("button", { type: "button", onclick: async () => { await prompt.prompt(); prompt = null; wakeNow(); } }, "Install"));
+}
+
+export async function savedPage() {
+  document.title = "Saved";
+  await live(async () => ({ j: saved(), r: store.get("recent") || [], s: store.get("station"), f: store.get("follow"), p: !!prompt }), ({ j, r, s, f }) => [
+    h("h1", {}, "Saved"),
+    f && h("p", {}, h("a", { class: "button", href: `#/follow?${new URLSearchParams({ mine: f.mine, from: f.from, to: f.to })}` }, "Back to the journey you're following")),
+    j.length ? j.map((x) => h("section", { class: "card" },
+      h("div", { class: "cardtop" }, h("h3", {}, h("a", { href: link("search", x) }, `${x.from.name} to ${x.to.name}`)), h("button", { type: "button", class: "plain small", "aria-label": `Remove ${x.from.name} to ${x.to.name}`, onclick: () => { save(x, false); wakeNow(); } }, "Remove")),
+      h("p", { class: "small views3" }, h("a", { href: link("usual", x) }, "How it usually runs"), h("a", { href: link("last", x) }, "Last trains")),
+      h("label", { class: "tick" }, h("input", { type: "checkbox", checked: !!x.flip, onchange: (e) => { store.set("journeys", saved().map((y) => (both(x, y) ? { ...y, flip: e.target.checked } : y))); } }), "Show the way back after 13:00")))
+      : h("p", { class: "soft" }, "Search for a journey and press Save. Its next trains then show on the first page."),
+    r.length > 0 && [h("h2", {}, "Recent searches"), h("ul", { class: "links" }, r.map((x) => h("li", {}, h("a", { href: link("search", x) }, `${x.from.name} to ${x.to.name}`))))],
+    installCard(),
+    h("p", { class: "small soft" }, "This is kept on this device and nowhere else. There's no account. Alerts for a journey are the one exception, and only until you arrive."),
+    (j.length > 0 || r.length > 0 || s || f) && h("button", { type: "button", class: "plain", onclick: async () => {
+      for (const k of ["journeys", "recent", "station", "follow", "keep"]) store.set(k, null);
+      await alertsOff();
+      await globalThis.caches?.delete("answers");
+      wakeNow();
+    } }, "Clear everything saved"),
+    h("h2", {}, "About"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")))]);
+}
+
+// ---- the nearest stations, worked out here so that the position is never sent
+
+let places = null;
+export async function nearest() {
+  if (!("geolocation" in navigator)) throw new Problem("This browser can't tell us where you are.");
+  const pos = await new Promise((yes, no) => { navigator.geolocation.getCurrentPosition(yes, no, { timeout: 10000, maximumAge: 60000 }); })
+    .catch((e) => { throw new Problem(e.code === 1 ? "Location is switched off for this site. Type a station instead." : "We couldn't find where you are. Type a station instead."); });
+  places ||= (await get("places")).places;
+  if (!places.length) throw new Problem("We don't have station locations here. Type a station instead.");
+  const { latitude: a, longitude: b } = pos.coords;
+  const rad = Math.PI / 180;
+  const km = (x, y) => 12742 * Math.asin(Math.sqrt(Math.sin(((x - a) * rad) / 2) ** 2 + Math.cos(a * rad) * Math.cos(x * rad) * Math.sin(((y - b) * rad) / 2) ** 2));
+  return places.map(([crs, name, x, y]) => ({ crs, name, km: km(x, y) })).sort((p, r) => p.km - r.km).slice(0, 5);
+}
+
+// one screen earlier or later than the trains on show
+export function moreTrains(d, journeys) {
+  const from = Date.parse(d.searched_from);
+  const text = (ms) => { const x = new Date(ms); return dated(hm(x.toISOString()), x); };
+  const j = { from: d.from, to: d.to };
+  const last = Math.max(...journeys.map((x) => Date.parse(x)));
+  return h("p", { class: "pager" }, h("a", { class: "button quiet", href: link("search", j, { at: text(from - 3600000) }) }, "Earlier"),
+    h("a", { class: "button quiet", href: link("search", j, { at: text(Number.isFinite(last) && last > from ? last + 60000 : from + 7200000) }) }, "Later"));
+}

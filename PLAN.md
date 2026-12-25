@@ -163,3 +163,15 @@ Built: a warning when the vehicle for a train will be back too late from its pre
 Evidence, all on validation days, so not a final result: DECISIONS.md, 2026-12-25.
 Limits: the warning catches about 1 late start in 18 an hour before departure. Following works while the page is open; messages to a closed phone need hosting. The planner's stated chances run high on disrupted days, so the page shows bands. A demo with made-up trains has no vehicle links, so it never warns.
 Next: live feed and hosting; last way home; the change model does not use the vehicle link yet.
+
+### Stage 16: the site becomes an app - BUILT 2026-12-25
+Built: tabs, station boards, saved and recent journeys, the nearest station, a network page, installing on a phone and the last known times with no signal (`static/more.js`, `static/sw.js`); a record for every train with the reasons given (`history.py`, `scripts/passenger_history.py`); how a route runs hour by hour and the last way home (`pages.py`). The board must be rebuilt once for the reasons and coaches.
+Evidence: DECISIONS.md, 2026-12-25. The records are counts of past open days, not a model result.
+Limits: a replay, not live. The reasons use 2016 wording, so newer codes are not named. Alerts need the page open. Not tried on a real phone.
+Next: live feed and hosting; National Rail's current reason wording.
+
+### Stage 17: ready to go live - BUILT AND CONNECTED FOR A CHECK 2026-12-25
+Built: the live board (`live.py`), the feed that fills it (`feed.py`), alerts to a closed phone (`push.py`), one command that runs all three (`run --live --go-live`), a container and hosting steps (`infra/HOSTING.md`).
+Evidence: recorded days, and the real feed on Christmas morning (83 trains). DECISIONS.md, 2026-12-25.
+Open: the live site on a normal weekday, a real iPhone, a server and a domain.
+Next: current reason wording from the feed's reference file; adding each live day to the train records.

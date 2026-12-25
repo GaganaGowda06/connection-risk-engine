@@ -28,8 +28,10 @@ from rail_risk.config import load_routes
 from rail_risk.ingest.mct import MCT_FILE, load_mct_table, mct_lookup
 from rail_risk.passenger import ask as K
 from rail_risk.passenger import journeys as J
+from rail_risk.passenger import pages as G
 from rail_risk.passenger import past as H
 from rail_risk.passenger import planner as P
+from rail_risk.passenger import push as N
 from rail_risk.passenger import turns as U
 from rail_risk.passenger.board import Board
 from rail_risk.passenger.clock import LONDON, Clock
@@ -57,6 +59,7 @@ LATER_S = 2 * 3600  # how far past the second train to look for the next ones
 MAX_LATER, MAX_SOONER = 3, 4
 SAFER_BY = 0.1  # suggest an earlier first train when it adds at least this much
 LOOK_BACK_S = 2 * 3600  # a train planned this long ago may still be about to leave
+TIMETABLE_AFTER_S = 45 * 60  # a day's timetable starts to come in about an hour after midnight
 OVERDUE_S = 300  # past its expected time by this much with no report, a train may have gone
 PER_MINUTE = int(
     os.environ.get("RAIL_REQUESTS_PER_MINUTE", "300")
@@ -70,7 +73,8 @@ OPERATORS = {
     "LM": "West Midlands Trains", "LO": "London Overground", "ME": "Merseyrail", "NT": "Northern",
     "SE": "Southeastern", "SN": "Southern", "SR": "ScotRail", "SW": "South Western Railway",
     "TL": "Thameslink", "TP": "TransPennine Express", "VT": "Avanti West Coast",
-    "XC": "CrossCountry", "XR": "Elizabeth line",
+    "XC": "CrossCountry", "XR": "Elizabeth line", "LF": "Lumo", "LT": "London Underground",
+    "TW": "Tyne and Wear Metro", "SJ": "Sheffield Supertram", "NY": "North Yorkshire Moors Railway",
 }  # fmt: skip
 
 app = FastAPI(title="Passenger API", version="1.0")
@@ -105,8 +109,11 @@ async def headers(request, call_next):
     r.headers["Referrer-Policy"] = "no-referrer"
     if not request.url.path.startswith("/docs"):
         r.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
+            "default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'"
         )
+    # the site only ever asks where somebody is, and that answer stays on their phone
+    r.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=(), payment=()"
     return r
 
 
@@ -168,7 +175,8 @@ def board() -> Board:
     return b
 
 
-_trains: tuple[int, dict] = (0, {})
+_trains: dict[int, dict] = {}
+_reading = threading.Lock()
 CACHE_S = 10
 _MISSING: dict = {}
 
@@ -176,16 +184,19 @@ _MISSING: dict = {}
 def known_train(rid: str, now: int) -> dict | None:
     """A train as known at the last whole 10 seconds, shared by every request in that time. It can
     be up to 10 seconds behind the clock and never ahead of it. Callers must not change it."""
-    global _trains
     at = now - now % CACHE_S
-    if _trains[0] != at:
-        _trains = (at, {})  # what was known 10 seconds ago is never asked for again
-    held = _trains[1]
+    held = _trains.get(at)
+    if held is None:
+        held = _trains.setdefault(at, {})
+        # requests that began a little earlier are still reading theirs, so the last few are kept
+        for old in sorted(_trains.copy())[:-3]:
+            _trains.pop(old, None)
     hit = held.get((BOARD, rid), _MISSING)
     if hit is _MISSING:
-        hit = board().train(rid, at)
-        if _trains[0] == at:
-            held[BOARD, rid] = hit
+        with _reading:  # visitors who ask together wait for one read and share it
+            hit = held.get((BOARD, rid), _MISSING)
+            if hit is _MISSING:
+                hit = held[BOARD, rid] = board().train(rid, at)
     return hit
 
 
@@ -244,7 +255,19 @@ def freshness(now: int) -> dict:
         "data_age_min": age,
         "stale": stale,
         "stale_reason": reason if stale else None,
+        "partial": partial(now),
     }
+
+
+def partial(now: int) -> bool:
+    """A live board that began after today's timetable came in the night knows only some trains."""
+    row = board().con.execute("SELECT v FROM meta WHERE k = 'since'").fetchone()
+    if row is None:
+        return False  # recorded days are whole
+    midnight = datetime.fromtimestamp(now, LONDON).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return float(row[0]) > midnight.timestamp() + TIMETABLE_AFTER_S
 
 
 def stop_state(call: dict, ev: str) -> dict:
@@ -279,6 +302,7 @@ def public_train(t: dict) -> dict:
             "name": c["name"] or c["tpl"],
             "arrival": stop_state(c, "arr") if c["arr"] is not None else None,
             "departure": stop_state(c, "dep") if c["dep"] is not None else None,
+            "coaches": c["coaches"],
         }
         for c in t["calls"]
     ]
@@ -289,6 +313,7 @@ def public_train(t: dict) -> dict:
         "operator": operator(t["toc"]),
         "cancelled": all(gone),
         "part_cancelled": any(gone) and not all(gone),
+        "why": G.why(t),
         "calls": calls,
     }
 
@@ -437,6 +462,10 @@ def trains(
                 "destination": t["calls"][-1]["name"] or t["calls"][-1]["tpl"],
                 "departure": stop_state(a, "dep"),
                 "arrival": stop_state(z, "arr"),
+                "stops": sum(a["seq"] < c["seq"] < z["seq"] for c in t["calls"]),
+                "coaches": a["coaches"],
+                "why": G.why(t),
+                "record": G.record(sys.modules[__name__], t, z),
             }
             for t, a, z in found
         ],
@@ -464,12 +493,19 @@ def find_trains(
 
 
 @app.get("/api/train/{rid}")
-def train(rid: str = UrlPath(pattern=RID)) -> dict:
+def train(
+    rid: str = UrlPath(pattern=RID), dest: str | None = Query(None, alias="to", pattern=CRS)
+) -> dict:
     now = clock().now()
     t = known_train(rid, now)
     if t is None:
         raise HTTPException(404, "No such train is known at this time.")
     p = predictions(t, now)
+    # its record is for the stop asked about, or the last one
+    stops = [c for c in t["calls"] if c["arr"] is not None]
+    end = next(
+        (c for c in stops if dest and c["crs"] == dest.upper()), stops[-1] if stops else None
+    )
     ends = [c for c in t["calls"] if c["arr"] is not None]
     shown = {x["destination"] for x in p["items"]}
     # the last stop always gets a range; the stops the arrival model covers get theirs as well
@@ -485,6 +521,8 @@ def train(rid: str = UrlPath(pattern=RID)) -> dict:
         **public_train(t),
         "prediction": p,
         "warning": turn_out(t, now),
+        "record": end and G.record(sys.modules[__name__], t, end, strip=True),
+        "record_at": end and (end["name"] or end["tpl"]),
         "freshness": freshness(now),
     }
 
@@ -1088,6 +1126,44 @@ def by(
     }  # fmt: skip
 
 
+def hm(text: str | None) -> str:
+    return text[11:16] if text else ""
+
+
+def alert_words(a: dict, to: str) -> dict:
+    """What an alert says, the same on the page and on a closed phone."""
+    x, at = a["pick"], a["board"]
+
+    def soonest(s: dict) -> str:
+        return hm(s["actual"] or s["expected"] or s["planned"])
+
+    if a["code"] == "unlikely":
+        then = a["then"]
+        more = (f"If you miss it, the next one leaves at {soonest(then['departure'])} and gets in at {soonest(then['arrival'])}."
+                if then else "We can't see a later train within 2 hours, so ask staff.")  # fmt: skip
+        return {"title": "You'll probably miss your change", "body": f"Still try for it. {more}"}
+    if x is None:
+        title = "You've missed your change" if a["code"] == "missed" else "Your train is cancelled"
+        return {
+            "title": title,
+            "body": "We can't find another way within 2 hours. Ask station staff.",
+        }
+    there = f"You should reach {to} at about {hm((x['trip'] or {}).get('likely')) or soonest(x['arrival'])}"
+    plat = at and at["departure"]["platform"]
+    get_it = (
+        at
+        and f"Get the {soonest(at['departure'])} from {at['at']}{f', platform {plat}' if plat else ''}"
+    )
+    if a["code"] == "switch":
+        n = a["sooner_min"]
+        return {"title": "Change of plan: another way is sooner",
+                "body": f"{get_it or 'Stay on this train to the end'}. {there}, {n} minute{'' if n == 1 else 's'} sooner."}  # fmt: skip
+    title = (
+        "Your second train has gone" if a["code"] == "missed" else "Cancelled: take this instead"
+    )
+    return {"title": title, "body": f"{get_it or 'Stay on this train'}. {there}."}
+
+
 @app.get("/api/watch")
 def watch(
     mine: str = Query(pattern=RID_OR_CHANGE),
@@ -1110,10 +1186,15 @@ def watch(
             "then": {"departure": stop_state(a["then"].cz, "dep"), "arrival": stop_state(a["then"].finish, "arr")} if a.get("then") else None,
             "sooner_min": round((me["likely"] - pick["likely"]) / 60) if pick and me["likely"] else None,
         }  # fmt: skip
+    if alert:
+        alert |= {
+            "key": f"{a['code']} {pick['id'] if pick else ''}".strip(),
+            "words": alert_words(alert, board().station_name(d)),
+        }
     return {
         "stage": w["stage"], "mine": w["mine"], "from": {"crs": w["from"], "name": board().station_name(w["from"])},
         "to": {"crs": d, "name": board().station_name(d)},
-        "plan": option_out(me, None), "trip": plan, "train": {"operator": operator(w["train"]["toc"]), "to": w["train"]["calls"][-1]["name"], "rid": w["train"]["rid"]},
+        "plan": option_out(me, None), "trip": plan, "train": {"operator": operator(w["train"]["toc"]), "to": w["train"]["calls"][-1]["name"], "rid": w["train"]["rid"], "why": G.why(w["train"])},
         "board": {"at": board_at["name"], "departure": stop_state(board_at, "dep")},
         "next": {"at": w["next"]["name"], "arrival": stop_state(w["next"], "arr")} if w.get("next") else None,
         "then": {"at": w["then"]["name"], "departure": stop_state(w["then"], "dep")} if w.get("then") else None,
@@ -1179,12 +1260,13 @@ class Question(BaseModel):
 
 
 @lru_cache(maxsize=2)
-def _stations(path: Path) -> tuple[dict, ...]:
+def _stations(path: Path, n: int) -> tuple[dict, ...]:
     return tuple(dict(r) for r in board().con.execute("SELECT crs, name FROM stations"))
 
 
 def all_stations() -> tuple[dict, ...]:
-    return _stations(BOARD)
+    # a new board can take the old one's place
+    return _stations(BOARD, board().con.execute("SELECT count(*) FROM stations").fetchone()[0])
 
 
 @app.post("/api/ask")
@@ -1205,6 +1287,9 @@ def scorecard() -> dict:
         raise HTTPException(503, "The scorecard belongs to another version of the model.")
     return card
 
+
+G.add(app, sys.modules[__name__])
+N.add(app, sys.modules[__name__])
 
 # last, so that it never hides an /api path
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="site")

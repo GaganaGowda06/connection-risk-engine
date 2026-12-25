@@ -1,0 +1,140 @@
+# What the reason codes in the Darwin feed mean, as the end of "late because of ...".
+# Wording from a public copy of National Rail's list dated February 2016
+# (gist.github.com/tjvr/effd9a9ee8cbec5a9c9d), read on 2026-12-25; 921 from the Open Rail Data wiki's
+# cancellation list. The same number means the same cause for late and cancelled trains.
+# A code that is not here (904, 907, 911, 913, 920 and others came later) has no wording: the pages
+# say that a reason was given and that we can't name it. Never guess one.
+checked: 2026-12-25
+crew: [522, 524, 525, 526, 528, 531, 886, 887, 921]
+reasons:
+  501: a broken down train
+  507: more trains than usual needing repairs at the same time
+  512: a derailed train
+  517: a fire at a station
+  518: a fire at a station earlier today
+  519: a landslip
+  520: a fire next to the track
+  521: a fire on a train
+  522: a member of on train staff being taken ill
+  524: a shortage of train conductors
+  525: a shortage of train crew
+  526: a shortage of train drivers
+  528: a shortage of train managers
+  531: the train driver being taken ill
+  534: a passenger being taken ill at a station
+  535: a passenger being taken ill on a train
+  536: a passenger being taken ill on this train
+  537: a passenger being taken ill at a station earlier today
+  538: a passenger being taken ill on a train earlier today
+  540: a person being hit by a train
+  541: a person being hit by a train earlier today
+  543: a fault with barriers at a level crossing
+  545: a road vehicle colliding with level crossing barriers
+  547: a problem currently under investigation
+  552: a fire on property near the railway
+  553: a gas leak near the railway
+  555: a wartime bomb near the railway
+  557: emergency services dealing with an incident near the railway
+  558: the fire brigade dealing with an incident near the railway
+  559: police dealing with an incident near the railway
+  563: a problem with line-side equipment
+  568: a train derailment yesterday
+  573: a fault on a train in front of this one
+  574: a fault on this train
+  575: this train being late from the depot
+  576: trespassers on the railway
+  578: a lorry colliding with a bridge
+  579: a road vehicle colliding with a bridge
+  583: a lorry colliding with a bridge earlier today
+  585: a road vehicle colliding with a bridge earlier today
+  586: a broken down train earlier today
+  588: a fire next to the track earlier today
+  601: an operational incident earlier today
+  610: a fault with barriers at a level crossing earlier today
+  614: a road vehicle colliding with level crossing barriers earlier today
+  626: a fire on property near the railway earlier today
+  627: a fire on property near the railway yesterday
+  637: emergency services dealing with an incident near the railway earlier today
+  640: the fire brigade dealing with an incident near the railway yesterday
+  641: police dealing with an incident near the railway earlier today
+  646: an earlier problem with line-side equipment
+  648: a fault on this train which is now fixed
+  649: trespassers on the railway earlier in this train's journey
+  650: trespassers on the railway earlier today
+  651: a bicycle on the track
+  654: a train hitting an obstruction on the line
+  655: a tree blocking the railway
+  656: an obstruction on the track
+  666: a train hitting an obstruction on the line earlier today
+  668: a tree blocking the railway earlier today
+  670: an obstruction on the track earlier today
+  681: an operational incident
+  685: overcrowding
+  689: overcrowding because of a football match
+  692: overcrowding because of a sporting event
+  694: overcrowding because of an event
+  695: overcrowding earlier on this train's journey
+  696: animals on the railway
+  699: sheep on the railway
+  700: animals on the railway earlier today
+  703: sheep on the railway earlier today
+  704: passengers causing a disturbance on a train
+  705: passengers causing a disturbance on this train
+  706: passengers causing a disturbance earlier in this train's journey
+  707: passengers causing a disturbance on a train earlier today
+  713: failure of the electricity supply earlier today
+  719: urgent repairs to the track earlier today
+  725: an object being caught on the overhead electric wires earlier today
+  727: damage to the overhead electric wires earlier today
+  728: earlier engineering works not being finished on time
+  730: a fault with the on train signalling system earlier today
+  733: a fault with the signalling system earlier on this train's journey
+  734: a fault with the signalling system earlier today
+  740: the fire alarm sounding in the signalling centre earlier today
+  767: failure of the electricity supply
+  771: urgent repairs to the railway
+  772: urgent repairs to the track
+  773: the emergency services dealing with an incident earlier today
+  776: police dealing with an incident
+  777: the emergency services dealing with an incident
+  778: the fire alarm sounding at a station
+  779: the fire alarm sounding at a station earlier today
+  780: a burst water main flooding the railway
+  784: heavy rain flooding the railway
+  810: an object being caught on the overhead electric wires
+  811: damage to the overhead electric wires
+  812: engineering works not being finished on time
+  819: forecast severe weather
+  820: severe weather
+  824: a safety inspection of the track
+  825: a safety inspection on a train
+  826: a safety inspection on this train
+  827: a safety inspection of the track earlier today
+  828: a safety inspection on a train earlier today
+  830: a fault with the on train signalling system
+  831: a fault with the radio system between the driver and the signaller
+  832: a fault with the signalling system
+  835: the fire alarm sounding in the signalling centre
+  841: a speed restriction
+  845: a speed restriction because of heavy rain
+  848: a speed restriction because of high track temperatures
+  854: a speed restriction because of severe weather
+  860: a speed restriction earlier on this train's journey
+  861: a speed restriction earlier today
+  862: a speed restriction in a tunnel
+  865: a speed restriction over a bridge
+  871: a speed restriction over defective track
+  873: a speed restriction over defective track earlier today
+  880: theft of signalling cables
+  883: vandalism of railway equipment
+  885: vandalism on this train
+  886: train crew being delayed
+  887: train crew being delayed by service disruption
+  892: a broken rail
+  893: a late departure while the train was cleaned specially
+  894: a late running freight train
+  895: a late running train being in front of this one
+  896: a points failure
+  897: a power cut at the station
+  898: a problem with the station lighting
+  921: a member of train crew being unavailable earlier

@@ -50,7 +50,7 @@ def test_a_withdrawn_link_stops_the_warning(client, day):
 def test_the_warning_moves_the_arrival_later(client, day):
     before = client("08:30").get(f"/api/train/{OUT}").json()["prediction"]["items"][0]
     link(day, "09:35")
-    A._trains = (0, {})
+    A._trains = {}
     after = client("08:30").get(f"/api/train/{OUT}").json()["prediction"]["items"][0]
     assert after["likely"] > before["likely"] and after["range80"][1] > before["range80"][1]
 

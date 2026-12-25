@@ -1,6 +1,8 @@
 // The pages. Everything shown comes from /api; text is only ever set as text, never as HTML.
+import * as X from "./more.js";
+
 const REFRESH_MS = 20000;
-const main = document.getElementById("main");
+export const main = document.getElementById("main");
 const modeBar = document.getElementById("mode");
 const alertBar = document.getElementById("alert");
 let clock = null; // {at: epoch ms the server gave, got: performance.now()}
@@ -8,7 +10,7 @@ let timer = 0;
 let wake = null; // refreshes the page on show at once
 let turn = 0; // a page that has been left must not draw over the next one
 
-function h(tag, attrs = {}, ...kids) {
+export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
@@ -20,9 +22,26 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 
-class Problem extends Error {}
+// line drawings, one path each
+const LINES = {
+  plan: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M20.5 20.5l-4.6-4.6", board: "M4 4.5h16v11.5H4zM8 8.5h8M8 12h5M12 16v4M8.5 20h7",
+  save: "M6 4h12v16l-6-4.5L6 20z", net: "M4 13h4l2.5-7 4 12 2.5-5h3", ask: "M4 5h16v11h-9.5L6 20v-4H4z",
+  back: "M15 5l-7 7 7 7", share: "M12 15V4M8 8l4-4 4 4M5 13v7h14v-7", swap: "M8 4v15M4.5 15.5L8 19l3.5-3.5M16 20V5M12.5 8.5L16 5l3.5 3.5",
+  near: "M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M12 7a5 5 0 1 0 0 10a5 5 0 0 0 0-10",
+};
+export function icon(name) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", "aria-hidden": "true", class: "icon" })) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", LINES[name]);
+  svg.append(path);
+  return svg;
+}
 
-async function get(path, params = {}) {
+export class Problem extends Error {}
+
+export async function get(path, params = {}) {
   const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v));
   let r;
   try {
@@ -35,24 +54,27 @@ async function get(path, params = {}) {
     throw new Problem(typeof body.detail === "string" ? body.detail : "Something in that link isn't right. Start a new search.");
   }
   const f = body.freshness || (path === "status" ? body : null);
-  if (f) showMode(f);
+  if (f) showMode(f, r.headers.get("X-Saved-Copy"));
   return body;
 }
 
-function showMode(f) {
-  clock = { at: Date.parse(f.now), got: performance.now() };
+function showMode(f, kept) {
+  // an answer kept from earlier must not turn the clock back
+  if (!kept || !clock) clock = { at: Date.parse(f.now), got: performance.now() };
   modeBar.hidden = f.mode === "live";
   modeBar.dataset.label = f.label || "";
   tick();
-  alertBar.hidden = !f.stale;
-  if (f.stale) alertBar.textContent = `Times may be out of date: ${f.stale_reason}.`;
+  alertBar.hidden = !f.stale && !kept && !f.partial;
+  if (kept) alertBar.textContent = `No signal. These are the times we had at ${hm(f.now)}.`;
+  else if (f.stale) alertBar.textContent = `Times may be out of date: ${f.stale_reason}.`;
+  else if (f.partial) alertBar.textContent = "Some of today's trains are missing. The full list comes in overnight.";
 }
 
-const nowMs = () => (clock ? clock.at + performance.now() - clock.got : Date.now());
+export const nowMs = () => (clock ? clock.at + performance.now() - clock.got : Date.now());
 const ukTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
 const ukDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
-const hm = (iso) => (iso ? ukTime.format(new Date(iso)) : "");
-const mins = (n) => `${n} minute${Math.abs(n) === 1 ? "" : "s"}`;
+export const hm = (iso) => (iso ? ukTime.format(new Date(iso)) : "");
+export const mins = (n) => `${n} minute${Math.abs(n) === 1 ? "" : "s"}`;
 
 function tick() {
   if (!modeBar.hidden && clock) modeBar.textContent = `${modeBar.dataset.label} The time is ${ukTime.format(nowMs())}.`;
@@ -68,10 +90,10 @@ function band(chance) {
   if (p >= 0.4) return { word: "It could go either way", tone: "care", lamps: ["", "care", ""] };
   return { word: "You'll probably miss it", tone: "stop", lamps: ["stop", "", ""] };
 }
-const percent = (p) => (p > 0.99 ? ">99%" : p < 0.01 ? "<1%" : `${Math.round(p * 100)}%`);
+export const percent = (p) => (p > 0.99 ? ">99%" : p < 0.01 ? "<1%" : `${Math.round(p * 100)}%`);
 const signal = (lamps) => h("span", { class: "signal", "aria-hidden": "true" }, lamps.map((l) => h("i", { class: l && `on-${l}` })));
 
-function chanceChip(c) {
+export function chanceChip(c) {
   if (c.chance_of_making_it === null) {
     const text = c.first_score_at ? `Chance from ${hm(c.first_score_at)}` : c.why_none;
     return h("span", { class: "chance none" }, text);
@@ -84,14 +106,14 @@ function chanceChip(c) {
 
 // ---- one side of a stop
 
-const best = (s) => s.actual || s.expected || s.planned;
+export const best = (s) => s.actual || s.expected || s.planned;
 const moved = (s) => hm(best(s)) !== hm(s.planned);
 const heard = (text) => h("span", { class: "sr" }, text);
-const timeOf = (s) => (moved(s) ? [heard("planned "), h("span", { class: "was" }, hm(s.planned)), heard(", now"), " ", hm(best(s))]
+export const timeOf = (s) => (moved(s) ? [heard("planned "), h("span", { class: "was" }, hm(s.planned)), heard(", now"), " ", hm(best(s))]
   : s.status === "cancelled" ? [heard("cancelled "), hm(s.planned)] : hm(s.planned));
 const say = (text) => { const el = document.getElementById("say"); if (el.textContent !== text) el.textContent = text; };
 
-function stateOf(s) {
+export function stateOf(s) {
   if (s.status === "cancelled") return h("span", { class: "stop" }, "Cancelled");
   if (s.status === "delayed_no_estimate") return h("span", { class: "late" }, "Delayed, no new time yet");
   const verb = { arrived: "Arrived", departed: "Left", expected: "Expected", scheduled: "" }[s.status];
@@ -100,13 +122,13 @@ function stateOf(s) {
   if (s.late_min < 0) return h("span", {}, `${verb} ${hm(best(s))}, ${mins(-s.late_min)} early`);
   return h("span", {}, s.status === "expected" ? "On time" : `${verb} on time`);
 }
-const shortState = (s) => (["departed", "expected"].includes(s.status) && s.late_min > 0
+export const shortState = (s) => (["departed", "expected"].includes(s.status) && s.late_min > 0
   ? h("span", { class: "late" }, `${s.status === "departed" ? "Left" : "Running"} ${s.late_min} min late`) : stateOf(s));
-const platform = (s) => (s.platform && s.status !== "cancelled" ? `Platform ${s.platform}` : null);
+export const platform = (s) => (s.platform && s.status !== "cancelled" ? `Platform ${s.platform}` : null);
 
 // ---- station box with suggestions
 
-function stationField(id, label, start) {
+export function stationField(id, label, start, chosen) {
   let picked = start || null;
   let items = [];
   let active = -1;
@@ -120,7 +142,7 @@ function stationField(id, label, start) {
     placeholder: "Station name or code", value: picked ? picked.name : "",
   });
   const close = () => { list.hidden = true; active = -1; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
-  const pick = (s) => { picked = s; input.value = s.name; error(null); close(); };
+  const pick = (s) => { picked = { crs: s.crs, name: s.name }; input.value = s.name; error(null); close(); chosen?.(picked); };
   const error = (text) => { err.hidden = !text; err.textContent = text || ""; input.setAttribute("aria-invalid", String(!!text)); };
   const mark = () => {
     [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
@@ -133,6 +155,18 @@ function stationField(id, label, start) {
     items = found;
     return found;
   };
+  const near = h("button", { type: "button", class: "near", "aria-label": `${label}: find the nearest station`, onclick: async () => {
+    near.disabled = true;
+    try {
+      items = await X.nearest();
+      input.focus();
+      list.replaceChildren(...items.map((s, i) => h("li", { role: "option", id: `${id}-${i}`, "aria-selected": "false", onmousedown: (e) => { e.preventDefault(); pick(s); } }, s.name, h("span", { class: "code" }, `${s.km.toFixed(1)} km`))));
+      active = -1;
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    } catch (e) { error(e.message); }
+    near.disabled = false;
+  } }, icon("near"));
   const show = async () => {
     const q = input.value.trim();
     if (q.length < 2) { asked++; return close(); }
@@ -159,7 +193,7 @@ function stationField(id, label, start) {
     } else if (e.key === "Enter" && active >= 0) { e.preventDefault(); pick(items[active]); }
   });
   return {
-    el: h("div", { class: "field" }, h("label", { for: id }, label), input, list, err),
+    el: h("div", { class: "field" }, h("label", { for: id }, label), h("div", { class: "withnear" }, input, near), list, err),
     input, error,
     get: () => picked,
     set: (s) => { picked = s; input.value = s ? s.name : ""; error(null); },
@@ -196,6 +230,7 @@ function searchForm(from, to, at, by) {
       if (!s) return a.input.focus();
       if (!t) return b.input.focus();
       if (s.crs === t.crs) { b.error("Choose a different station from where you start."); return b.input.focus(); }
+      X.remember({ from: s, to: t });
       if (kind.value === "by") {
         if (!time.value) { note.textContent = "Enter the time you need to be there."; note.hidden = false; return time.focus(); }
         return go(`#/by?${new URLSearchParams({ from: s.crs, to: t.crs, by: dated(time.value), sure: sure.value })}`);
@@ -214,7 +249,8 @@ function searchForm(from, to, at, by) {
 }
 
 // A clock time far behind now means tomorrow: 00:20 asked at 22:00.
-function dated(time) {
+export function dated(time, on) {
+  if (on) return `${ukDay.format(on)}T${time}`;
   const today = ukDay.format(nowMs());
   const [h1, m1] = time.split(":").map(Number);
   const [h2, m2] = ukTime.format(nowMs()).split(":").map(Number);
@@ -223,22 +259,23 @@ function dated(time) {
   return `${day}T${time}`;
 }
 
-function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+export function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
 // ---- pages
 
-function home() {
+async function home() {
   document.title = "Will I make my change?";
-  main.replaceChildren(
-    h("h1", {}, "Will I make my change?"),
-    h("p", { class: "soft" }, "Enter your journey to see each train and your chance of catching the next one. Chances start 4 hours ahead and update as trains run."),
-    store.get("follow") && h("p", {}, h("a", { class: "button", href: followLink(store.get("follow").mine, store.get("follow").from, store.get("follow").to) }, "Back to the journey you're following")),
-    searchForm(),
-    h("p", { class: "small" }, "Try ", h("a", { href: "#/search?from=AST&to=EUS" }, "Aston to London Euston"), " or ", h("a", { href: "#/search?from=HGT&to=NCL" }, "Harrogate to Newcastle"), "."), h("p", { class: "small soft", id: "where" }));
-  get("status").then((s) => {
-    const at = document.getElementById("where");
-    if (at) at.textContent = `Covers changes at ${s.connection_hubs.length} stations: ${s.connection_hubs.map((x) => x.name).sort().join(", ")}.`;
-  }).catch((e) => { alertBar.hidden = false; alertBar.textContent = e.message; });
+  const hero = h("div", { class: "hero" }, h("h1", {}, signal(["care", "", "go"]), "Will I make my change?"), searchForm());
+  main.replaceChildren(hero);
+  await live(async () => ({ s: await get("status"), next: await X.nextTrains(), f: store.get("follow"), r: store.get("recent") }), ({ s, next, f }) => [
+    { keep: hero },
+    f && h("a", { class: "following", href: followLink(f.mine, f.from, f.to) }, h("b", {}, "Following a journey"), h("span", {}, "See what to do next")),
+    next.length > 0 && [h("h2", {}, "Your next trains"), next.map(X.savedCard)],
+    X.recents(),
+    !next.length && [h("h2", {}, "What it tells you"), h("ul", { class: "plainlist" },
+      h("li", {}, "The chance of making each change, from 4 hours ahead."), h("li", {}, "What to take instead when your train is cancelled."), h("li", {}, "How often this very train has been late or cancelled, and why."))],
+    !next.length && h("p", { class: "small" }, "Try ", h("a", { href: "#/search?from=AST&to=EUS" }, "Aston to London Euston"), " or ", h("a", { href: "#/search?from=COV&to=BHM" }, "Coventry to Birmingham New Street"), "."),
+    h("details", { class: "again" }, h("summary", {}, `Changes covered at ${s.connection_hubs.length} stations`), h("p", { class: "small soft" }, `${s.connection_hubs.map((x) => x.name).sort().join(", ")}. Direct trains are covered at every station.`))]);
 }
 
 function changeRow(c, from, to) {
@@ -247,13 +284,20 @@ function changeRow(c, from, to) {
       h("span", { class: "times" }, timeOf(c.start), " to ", timeOf(c.finish)), h("br"),
       h("span", { class: "small" }, `Change at ${c.hub.name}`), h("br"),
       h("span", { class: "small soft" }, `Arrive ${hm(best(c.inbound))}, leave ${hm(best(c.outbound))} (${c.expected_gap_min} min)`),
+      h("span", { class: "small soft" }, `, ${long(c.start, c.finish)}`),
       c.past && [h("br"), h("span", { class: "small soft" }, pastText(c.past))]),
     chanceChip(c)));
 }
 
+const reason = (w) => (w.text ? `The train company says it's ${w.for} because of ${w.text}.` : `The train company gave a reason for this, but we don't have the wording for it.`);
+// how long it takes by the timetable
+const long = (a, z) => {
+  const n = Math.round((Date.parse(z.planned) - Date.parse(a.planned)) / 60000);
+  return n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ""}`;
+};
 const pastText = (p) => `Worked on ${p.made} of the last ${p.days} ${p.day_kind}s`;
-const maybe = (promise) => promise.catch((e) => { if (e instanceof Problem) return null; throw e; });
-const offerLink = (x, from, to) => (x.hub
+export const maybe = (promise) => promise.catch((e) => { if (e instanceof Problem) return null; throw e; });
+export const offerLink = (x, from, to) => (x.hub
   ? `#/change?${new URLSearchParams({ inbound: x.rids[0], outbound: x.rids[1], hub: x.hub.crs, from, to })}`
   : `#/train/${x.rids[0]}?${new URLSearchParams({ from, to })}`);
 const ticketTone = { accepted: "go", ask: "care", check: "soft" };
@@ -305,8 +349,10 @@ function trainRow(t, from, to, instead) {
   return h("li", {}, h("a", { class: "row", href: `#/train/${t.rid}?${new URLSearchParams({ from, to })}` },
     h("span", {},
       h("span", { class: "times" }, off ? h("span", { class: "was" }, `${hm(t.departure.planned)} to ${hm(t.arrival.planned)}`) : [timeOf(t.departure), " to ", timeOf(t.arrival)]), h("br"),
-      h("span", { class: "small soft" }, `${t.operator} to ${t.destination}`)),
-    h("span", { class: "small chance" }, h("span", {}, off ? h("span", { class: "stop" }, "Cancelled") : shortState(t.departure), platform(t.departure) && [h("br"), platform(t.departure)]))),
+      h("span", { class: "small soft" }, `${long(t.departure, t.arrival)}, ${t.stops ? `${t.stops} stop${t.stops > 1 ? "s" : ""}` : "non-stop"}, ${t.operator}`, t.coaches && `, ${t.coaches} coaches`),
+      t.why?.text && [h("br"), h("span", { class: "small soft" }, `Because of ${t.why.text}`)],
+      t.record && [h("br"), X.recordLine(t.record)]),
+    h("span", { class: "small chance" }, h("span", {}, off ? h("span", { class: "stop" }, "Cancelled") : shortState(t.departure), platform(t.departure) && h("span", { class: "plat" }, platform(t.departure))))),
     instead?.advice?.pick && h("div", { class: "instead" }, h("b", { class: "small" }, "Take this instead"), h("ul", { class: "nexts" }, offer(instead.advice.pick, from, to))));
 }
 
@@ -321,6 +367,7 @@ async function search(q) {
     return { d, c, instead: Object.fromEntries(lost.map((t, i) => [t.rid, instead[i]])) };
   }, ({ d, c, instead }) => {
     document.title = `${d.from.name} to ${d.to.name}`;
+    X.remember({ from: d.from, to: d.to });
     form ||= h("details", { class: "again" }, h("summary", {}, "Change this search"), searchForm(d.from, d.to, ask.at));
     const when = ask.at ? `Leaving after ${hm(d.searched_from)}` : "Leaving from now";
     const direct = [h("h2", {}, "Direct trains"),
@@ -329,8 +376,10 @@ async function search(q) {
       c.changes.length ? h("ul", { class: "rows" }, c.changes.map((x) => changeRow(x, d.from.crs, d.to.crs)))
         : h("p", { class: "soft" }, "No journey found with one change at a station we cover."),
       c.cancelled_first_trains > 0 && h("p", { class: "small soft" }, "Journeys that start with a cancelled train are left out.")];
-    return [h("h1", {}, `${d.from.name} to ${d.to.name}`), h("p", { class: "soft" }, when), { keep: form },
-      ...(d.trains.length ? [direct, change] : [change, direct])];
+    const shown = d.trains.length ? d.trains.map((t) => t.departure.planned) : c.changes.map((x) => x.start.planned);
+    return [h("h1", {}, `${d.from.name} to ${d.to.name}`), X.routeTabs(d, "search"),
+      h("p", { class: "headrow" }, h("span", { class: "soft" }, when), X.saveButton({ from: d.from, to: d.to })), { keep: form },
+      ...(d.trains.length ? [direct, change] : [change, direct]), X.moreTrains(d, shown)];
   });
 }
 
@@ -372,11 +421,11 @@ function warningCard(w, name) {
 const followLink = (mine, from, to) => `#/follow?${new URLSearchParams({ mine, from, to })}`;
 const followButton = (mine, from, to) => from && to && h("p", {}, h("a", { class: "button", href: followLink(mine, from, to) }, "Follow this journey"));
 
-function callRow(c, last) {
+function callRow(c, last, here) {
   const s = last ? c.arrival || c.departure : c.departure || c.arrival;
   const past = !!(c.departure?.actual || (last && c.arrival?.actual));
-  return h("li", { class: past && "past" }, h("span", { class: `t ${s.status === "cancelled" ? "was" : ""}` }, hm(s.planned)),
-    h("span", {}, c.name), h("span", { class: "plat" }, platform(s)), h("span", { class: "state" }, stateOf(s)));
+  return h("li", { class: [past && "past", here && "here"].filter(Boolean).join(" "), "aria-current": here && "step" }, h("span", { class: `t ${s.status === "cancelled" ? "was" : ""}` }, hm(s.planned)),
+    h("span", {}, c.name), h("span", { class: "plat" }, platform(s)), h("span", { class: "state" }, stateOf(s), here && !last && h("b", {}, c.departure?.actual ? ". The train was last seen here" : ". The train is here")));
 }
 
 async function train(rid, q) {
@@ -384,22 +433,26 @@ async function train(rid, q) {
   here = { mine: rid, from, to };
   await live(async () => {
     const mine = { mine: rid, from, to };
-    const [t, o, c] = await Promise.all([get(`train/${encodeURIComponent(rid)}`), from && to ? maybe(get("options", mine)) : null, from && to ? maybe(get("claim", mine)) : null]);
+    const [t, o, c] = await Promise.all([get(`train/${encodeURIComponent(rid)}`, { to }), from && to ? maybe(get("options", mine)) : null, from && to ? maybe(get("claim", mine)) : null]);
     return { t, o, c };
   }, ({ t, o, c }) => {
     const end = t.calls.at(-1);
     const first = t.calls[0];
+    const seen = t.calls.findLastIndex((x) => x.arrival?.actual || x.departure?.actual);
     const title = `${hm((first.departure || first.arrival).planned)} ${first.name} to ${end.name}`;
     document.title = title;
     const p = t.prediction;
-    return [back(), h("h1", {}, title), h("p", { class: "soft" }, t.operator),
+    return [back(), h("h1", {}, title), h("p", { class: "soft" }, t.operator, first.coaches && `, ${first.coaches} coaches`),
       t.cancelled && h("p", { class: "stop" }, "This train is cancelled."),
       t.part_cancelled && h("p", { class: "care" }, "This train is cancelled at some stops."),
+      t.why && h("p", {}, reason(t.why)),
       warningCard(t.warning, "this train"), !(o?.mine?.arrival.actual) && !t.cancelled && followButton(rid, from, to),
       choice(o), claimCard(c),
       p.items.length ? p.items.map((f) => { const c = t.calls.findLast((x) => x.crs === f.destination && x.arrival); return forecastCard(f, c.name, c.arrival.planned); })
         : !t.cancelled && h("p", { class: "soft" }, `No arrival forecast. ${p.why_none}`),
-      h("ol", { class: "calls" }, t.calls.map((c, i) => callRow(c, i === t.calls.length - 1)))];
+      X.recordCard(t.record, t.record_at),
+      h("h2", {}, "Stops"),
+      h("ol", { class: "calls" }, t.calls.map((c, i) => callRow(c, i === t.calls.length - 1, i === seen)))];
   });
 }
 
@@ -444,7 +497,7 @@ async function change(q) {
     const leg = (name, t, s, verb) => {
       const end = t.calls.at(-1).name;
       return h("section", { class: "card" }, h("h3", {}, name), h("p", { class: "small soft" }, `${t.operator} from ${t.calls[0].name} to ${end}`),
-        h("div", { class: "times" }, `${verb} `, timeOf(s)), h("p", { class: "small" }, stateOf(s), platform(s) && [h("br"), platform(s)]),
+        h("div", { class: "times" }, `${verb} `, timeOf(s)), h("p", { class: "small" }, stateOf(s), platform(s) && [h("br"), platform(s)], t.why && [h("br"), reason(t.why)]),
         h("a", { class: "small", href: `#/train/${t.rid}` }, "All stops"));
     };
     return [back(), h("h1", {}, title),
@@ -519,25 +572,51 @@ async function byPage(q) {
 
 // ---- follow a journey: one place to look, and one message when the plan should change
 
-const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { if (v) localStorage.setItem(k, JSON.stringify(v)); else localStorage.removeItem(k); } catch { /* private window: it still works on this page */ } } };
+export const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { if (v) localStorage.setItem(k, JSON.stringify(v)); else localStorage.removeItem(k); } catch { /* private window: it still works on this page */ } } };
 let told = new Set(); // changes of plan already told about, so that each is said once
 let toldFor = "";
 
 function tell(title, body) {
-  if ("Notification" in window && Notification.permission === "granted") new Notification(title, { body, tag: "journey" });
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  // phones only allow it through the service worker
+  navigator.serviceWorker?.getRegistration().then((r) => { if (r) r.showNotification(title, { body, tag: "journey", icon: "icon-192.png" }); else new Notification(title, { body, tag: "journey" }); });
 }
 
-function alertWords(w) {
-  const a = w.alert;
-  if (!a) return null;
-  const x = a.pick;
-  const go1 = a.board && `Get the ${hm(best(a.board.departure))} from ${a.board.at}${platform(a.board.departure) ? `, ${platform(a.board.departure).toLowerCase()}` : ""}`;
-  const there = x && `You should reach ${w.to.name} at about ${hm(x.trip?.likely || best(x.arrival))}`;
-  if (a.code === "unlikely") return { title: "You'll probably miss your change", body: a.then ? `Still try for it. If you miss it, the next one leaves at ${hm(best(a.then.departure))} and gets in at ${hm(best(a.then.arrival))}.` : "Still try for it. We can't see a later train within 2 hours, so ask staff." };
-  if (!x) return { title: a.code === "missed" ? "You've missed your change" : "Your train is cancelled", body: "We can't find another way within 2 hours. Ask station staff." };
-  if (a.code === "switch") return { title: "Change of plan: another way is sooner", body: `${go1 || "Stay on this train to the end"}. ${there}, ${mins(a.sooner_min)} sooner.`, x };
-  return { title: a.code === "missed" ? "Your second train has gone" : "Cancelled: take this instead", body: `${go1 || "Stay on this train"}. ${there}.`, x };
+// ---- alerts that reach a closed phone. The server keeps the journey and this browser's push address
+// until the journey ends; nothing here says who they belong to.
+
+const canPush = () => "PushManager" in window && "serviceWorker" in navigator && "Notification" in window;
+const needsHome = () => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone;
+let pushKey; // null when this site doesn't send any
+
+async function askPushKey() {
+  if (pushKey === undefined && canPush()) pushKey = (await get("alerts/key").catch(() => ({}))).key;
+  return pushKey || null;
 }
+
+async function alertsOn(ask) {
+  if ((await Notification.requestPermission()) !== "granted") return false;
+  const reg = await navigator.serviceWorker.ready;
+  const raw = Uint8Array.from(atob(pushKey.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  let sub = await reg.pushManager.getSubscription();
+  // an address made for another key would never be reached
+  if (sub && String(new Uint8Array(sub.options.applicationServerKey || [])) !== String(raw)) { await sub.unsubscribe(); sub = null; }
+  sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+  const { endpoint, keys } = sub.toJSON();
+  const r = await fetch("/api/alerts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone: { endpoint, keys }, ...ask, told: [...told] }) });
+  if (!r.ok) throw new Problem((await r.json().catch(() => ({}))).detail || "Alerts can't be turned on right now.");
+  store.set("alerts", { id: (await r.json()).id, to: ask.to });
+  return true;
+}
+
+export async function alertsOff() {
+  const a = store.get("alerts");
+  store.set("alerts", null);
+  if (a) await fetch(`/api/alerts/${a.id}`, { method: "DELETE" }).catch(() => null);
+}
+
+// the words come from the server, so a closed phone and this page say the same
+const alertWords = (w) => w.alert && { ...w.alert.words, x: w.alert.pick };
 
 function whatNow(w) {
   const from = w.board;
@@ -555,36 +634,48 @@ async function followPage(q) {
   const trip = `${ask.to}|${q.get("since") || ask.mine}`;
   if (toldFor !== trip) { told = new Set(); toldFor = trip; }
   store.set("follow", ask);
-  const move = (mine, from) => { location.replace(followLink(mine, from, ask.to) + `&since=${encodeURIComponent(q.get("since") || ask.mine)}`); };
+  const watched = async () => { const a = store.get("alerts"); if (!a) return false; const on = await get(`alerts/${a.id}`).then((x) => x.on, () => true); if (!on) store.set("alerts", null); return on; };
+  const move = async (mine, from) => { const on = store.get("alerts"); await alertsOff(); if (on) await alertsOn({ mine, from, to: ask.to }).catch(() => null); location.replace(followLink(mine, from, ask.to) + `&since=${encodeURIComponent(q.get("since") || ask.mine)}`); };
   await live(async () => {
     const w = await get("watch", ask);
     if (w.mine !== ask.mine) Object.assign(ask, { mine: w.mine, from: w.from.crs }); // they are on the second train now
     here = { ...ask };
     store.set("follow", w.stage === "arrived" ? null : ask);
     const words = alertWords(w);
-    const key = w.alert && `${w.alert.code} ${w.alert.pick?.id || ""}`;
-    if (words && !told.has(key)) { told.add(key); say(`${words.title}. ${words.body}`); tell(words.title, words.body); }
-    return { w, kept: store.get("keep") === key, key };
-  }, ({ w, kept, key }) => {
+    const key = w.alert?.key;
+    if (words && !told.has(key)) { told.add(key); say(`${words.title}. ${words.body}`); if (!store.get("alerts")) tell(words.title, words.body); }
+    if (w.stage === "arrived") await alertsOff();
+    return { w, kept: store.get("keep") === key, key, push: await askPushKey(), on: await watched() };
+  }, ({ w, kept, key, push, on }) => {
     const [title, line] = whatNow(w);
     const words = alertWords(w);
     document.title = words && !kept ? `! ${words.title}` : title;
     const c = w.plan.chance_of_making_it;
-    const canAsk = "Notification" in window && Notification.permission === "default";
+    const blocked = "Notification" in window && Notification.permission === "denied";
+    const canAsk = "Notification" in window && !blocked && !on && (push || Notification.permission === "default");
+    const turnOn = async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      try { if (push) await alertsOn(ask); else await Notification.requestPermission(); wake?.(true); } catch (err) { b.disabled = false; say(err instanceof Problem ? err.message : "Alerts can't be turned on in this browser."); b.after(h("p", { class: "small" }, err instanceof Problem ? err.message : "Alerts can't be turned on in this browser.")); }
+    };
     return [back(), h("p", { class: "soft top-line" }, `Following ${w.from.name} to ${w.to.name}`),
       words && !kept && h("section", { class: "card warn", role: "alert" }, h("h2", {}, words.title), h("p", {}, words.body), words.x && w.alert.code === "cancelled" && ticketLine(words.x.ticket),
         words.x && h("div", { class: "actions" }, h("button", { type: "button", onclick: () => move(words.x.id, w.alert.from) }, "Follow this instead"),
           w.alert.code === "missed" ? h("button", { type: "button", class: "plain", onclick: () => move(ask.mine.split("-")[1], ask.mine.split("-")[2]) }, "I caught it")
             : w.alert.code === "switch" && h("button", { type: "button", class: "plain", onclick: () => { store.set("keep", key); wake?.(true); } }, "Keep my plan"))),
-      h("section", { class: "card" }, h("h1", {}, title), h("p", {}, line),
+      h("section", { class: "card" }, h("h1", {}, title), h("p", {}, line), w.train.why && w.stage !== "arrived" && h("p", { class: "small" }, reason(w.train.why)),
         w.stage !== "arrived" && w.trip?.likely && h("p", {}, h("b", {}, `Likely to reach ${w.to.name} at ${hm(w.trip.likely)}`), w.trip.range80[1] && `, and by ${hm(w.trip.range80[1])} 9 times in 10`, "."),
         c !== null && c !== undefined && ["waiting", "riding"].includes(w.stage) && h("p", { class: "chance left" }, signal(band(c).lamps), h("span", {}, `${percent(c)} to make the change at ${w.plan.hub.name}`))),
       warningCard(w.warning, "your train"),
       h("p", { class: "small soft" }, w.stage === "arrived" ? "" : !words || kept ? "Your plan is still the best one we can see." : ""),
       w.stage !== "arrived" && h("div", { class: "actions left" },
-        canAsk && h("button", { type: "button", onclick: async () => { await Notification.requestPermission(); wake?.(true); } }, "Alert me if the plan changes"),
-        h("button", { type: "button", class: "plain", onclick: () => { store.set("follow", null); go("#/"); } }, "Stop following")),
-      w.stage !== "arrived" && h("p", { class: "small soft" }, "Keep this page open. It checks every 20 seconds and only interrupts you when the plan should change."),
+        canAsk && h("button", { type: "button", onclick: turnOn }, "Alert me if the plan changes"),
+        on && h("button", { type: "button", class: "plain", onclick: async () => { await alertsOff(); wake?.(true); } }, "Turn alerts off"),
+        h("button", { type: "button", class: "plain", onclick: async () => { store.set("follow", null); await alertsOff(); go("#/"); } }, "Stop following")),
+      w.stage !== "arrived" && h("p", { class: "small soft" }, on ? "Alerts are on, so you can close this page. We keep this journey and your browser's alert address until you arrive, for 12 hours at most, then delete them."
+        : needsHome() ? "Keep this page open. For alerts when it's closed, put this site on your Home Screen first and open it from there."
+        : blocked ? "Keep this page open. Notifications are blocked for this site in your browser's settings."
+        : "Keep this page open. It checks every 20 seconds and only interrupts you when the plan should change."),
       w.stage === "arrived" && h("p", {}, h("a", { href: offerLink(w.plan.hub ? w.plan : { ...w.plan, rids: [w.mine] }, w.from.crs, w.to.crs) }, "See how it went"))];
   }, true);
 }
@@ -610,6 +701,12 @@ async function about() {
     h("p", {}, "This looks for the latest journey that still gets you there with the chance you asked for. It allows for late trains, missed changes and last-minute cancellations. On days with a lot of disruption the real chance is a little lower than we say."),
     h("h2", {}, "Following a journey"),
     h("p", {}, "We look again every 20 seconds and tell you once if your train is cancelled, your change is lost, or another way should get you there at least 5 minutes sooner even on a bad run. The journey is kept in this browser and nowhere else."),
+    h("h2", {}, "A train's record"),
+    h("p", {}, "We look up the same train, by company, train number and time, on earlier weekdays, Saturdays or Sundays that we have. On time means it got in less than 5 minutes late. There are gaps in our days, so the counts are of the days we have and not of every day."),
+    h("h2", {}, "Reasons"),
+    h("p", {}, "The reason is the one the train company put in the live feed, in National Rail's wording from 2016. Some newer reasons have no wording there, and then we say so."),
+    h("h2", {}, "Your device"),
+    h("p", {}, "Saved journeys, recent searches and the last times you saw stay on this device. If you turn on alerts for a journey, we keep that journey and your browser's alert address until you arrive. Your location is only used here, to find the nearest station, and is never sent to us. With no signal you see the last times we had, marked with when that was."),
     h("h2", {}, "Questions"),
     h("p", {}, "Answers come from the same train data as the pages. Your question isn't stored. It can't see your booking or your ticket."),
     h("h2", {}, "What it doesn't do"),
@@ -643,12 +740,24 @@ async function scorecard() {
     h("p", { class: "small soft" }, `Model version ${c.run_id.slice(0, 8)}.`)]);
 }
 
-const back = () => h("a", { class: "back", href: "#/", onclick: (e) => { if (cameFrom) { e.preventDefault(); history.back(); } } }, "Back");
+const back = () => null; // the bar at the top has it
 let cameFrom = false;
+const backButton = document.getElementById("back");
+const shareButton = document.getElementById("share");
+backButton.append(icon("back"));
+shareButton.append(icon("share"));
+backButton.addEventListener("click", () => { if (cameFrom) history.back(); else go("#/"); });
+shareButton.addEventListener("click", async () => {
+  const what = { title: document.title, url: location.href };
+  try {
+    if (navigator.share) await navigator.share(what);
+    else { await navigator.clipboard.writeText(what.url); say("Link copied"); shareButton.classList.add("done"); setTimeout(() => shareButton.classList.remove("done"), 2000); }
+  } catch { /* they closed the share sheet */ }
+});
 
 // ---- draw now, then again whenever the answer changes; keep the last answer if a refresh fails
 
-async function live(load, draw, always = false) {
+export async function live(load, draw, always = false) {
   const mine = turn;
   let shown = "";
   const pull = async (first) => {
@@ -680,6 +789,7 @@ async function live(load, draw, always = false) {
   wake = again;
   timer = setTimeout(again, REFRESH_MS);
 }
+export const wakeNow = () => wake?.(true);
 
 function paint(parts) {
   const href = main.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
@@ -710,12 +820,14 @@ const askPanel = h("section", { class: "ask", "aria-label": "Ask about your trai
   h("div", { class: "asktop" }, h("h2", {}, "Ask about your train"), h("button", { type: "button", class: "plain", onclick: () => openAsk(false) }, "Close")),
   askLog, askTry,
   h("form", { onsubmit: (e) => { e.preventDefault(); ask(askBox.value.trim()); } }, h("label", { for: "ask", class: "sr" }, "Your question"), askBox, h("button", { type: "submit" }, "Ask")));
-const askOpen = h("button", { type: "button", class: "askopen", "aria-expanded": "false", onclick: () => openAsk(true) }, "Ask a question");
-document.body.append(askOpen, askPanel);
+const askOpen = h("button", { type: "button", "aria-expanded": "false", onclick: () => openAsk(askPanel.hidden) }, icon("ask"), "Ask");
+const TABS = [["/", "plan", "Plan"], ["/board", "board", "Stations"], ["/saved", "save", "Saved"], ["/network", "net", "Network"]];
+const tabs = document.getElementById("tabs");
+tabs.append(...TABS.map(([p, i, t]) => h("a", { href: `#${p}` }, icon(i), t)), askOpen);
+document.body.append(askPanel);
 
 function openAsk(on) {
   askPanel.hidden = !on;
-  askOpen.hidden = on;
   askOpen.setAttribute("aria-expanded", String(on));
   if (on) { suggest(); askBox.focus(); } else askOpen.focus();
 }
@@ -756,7 +868,7 @@ function route(e) {
   here = {};
   last = null; // answers about one train must not sit beside another
   askLog.replaceChildren();
-  if (e) { askPanel.hidden = true; askOpen.hidden = false; askOpen.setAttribute("aria-expanded", "false"); }
+  if (e) { askPanel.hidden = true; askOpen.setAttribute("aria-expanded", "false"); }
   clearTimeout(timer);
   wake = null;
   say("");
@@ -767,11 +879,22 @@ function route(e) {
   if (path !== "/") main.replaceChildren(h("p", { class: "soft", role: "status" }, "Getting train times…"));
   if (e) { scrollTo(0, 0); main.focus({ preventScroll: true }); }
   document.body.classList.toggle("home", path === "/");
+  const root = TABS.some(([p]) => p === path);
+  backButton.hidden = root;
+  shareButton.hidden = root || path === "/scorecard" || path === "/about";
+  // a journey's own pages belong to Plan
+  const tab = root ? path : ["/about", "/scorecard"].includes(path) ? "/saved" : "/";
+  [...tabs.querySelectorAll("a")].forEach((a) => { if (a.getAttribute("href") === `#${tab}`) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   if (path === "/search") search(q);
   else if (path.startsWith("/train/")) train(path.slice(7), q);
   else if (path === "/change") change(q);
   else if (path === "/by") byPage(q);
   else if (path === "/follow") followPage(q);
+  else if (path === "/board") X.boardPage(q);
+  else if (path === "/usual") X.usualPage(q);
+  else if (path === "/last") X.lastPage(q);
+  else if (path === "/network") X.networkPage();
+  else if (path === "/saved") X.savedPage();
   else if (path === "/about") about();
   else if (path === "/scorecard") scorecard();
   else home();
@@ -780,4 +903,5 @@ function route(e) {
 addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake?.(); });
 document.querySelector(".skip").addEventListener("click", (e) => { e.preventDefault(); main.focus(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* a private window: the site works without it */ });
 route();

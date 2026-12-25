@@ -277,3 +277,37 @@
 - Following: the first version told people to give up a change that looked lost and made some later. Now that is only a notice, and the plan changes when a train is cancelled, a change is missed, or another way wins by 5 minutes on its bad run. Over 1,046 journeys on those four days it said another way was sooner 34 times: 31 arrived sooner, 2 the same, 1 later, median 35.5 minutes saved (reports/passenger/following.json).
 - The four days include one Saturday and no Sunday or holiday.
 - Reopen if: live use shows the warning or the bands to be off, or on the next final test.
+
+## 2026-12-25: the passenger site becomes an app, with a record for every train
+- What the others have was read first: Trainline, TrainPal, National Rail, Realtime Trains, Railboard, Citymapper and some company apps, from their public pages. Added because people expect it: tabs, station boards, saved and recent journeys, the nearest station, earlier and later trains, journey length, coaches, sharing, a page for trouble across the network, and installing on a phone. Left out: selling tickets, payments and accounts, because they bring card and personal data and this site needs none.
+- Added because none of those apps lists it: how often this very train was late or cancelled and for what reason, how a route runs hour by hour, and the last way home with the one to aim for before it. On Time Trains, a separate site, may show something close to the first; it was not checked by hand.
+- A train is the same one from day to day by company, headcode, stop and planned time. 16.8 million arrivals on 74 open days (2026-07-25 to 2026-10-07) pack into 67 MB. 3,020 train days were compared with the raw feed by a separate query and all matched. Fewer than 8 days of a kind gives no record.
+- On time means less than 5 minutes late at the stop asked about.
+- Reasons use National Rail's wording from a public copy dated 2016. Codes added later (904, 907, 911, 913, 920 and others) have no wording there, so the pages say that a reason was given and not named. Code 832, the commonest reason for late evening cancellations from New Street to Selly Oak, is a signalling fault and not crew.
+- What the record shows on weekdays: Coventry to New Street arrives 15 or more minutes late on 25% of trains after 19:00 and 6% before 10:00. Across the country, crew cancellations rise from about 0.4% of stops late in the morning to 1.0% at 22:00 (a one in twelve sample).
+- Location is worked out on the phone from a list of stations and never sent. Saved journeys stay in the browser. The service worker keeps the last 40 answers and marks them, so an old time is never shown as a live one.
+- Speed: a day of a route is read from the timetable alone, and visitors who ask together share one read. With 8 at once the slowest page's 95th percentile went from 14 s to 0.1 s, and every page is under 0.7 s.
+- Reopen if: National Rail's current wording can be read, or people can't find something behind the tabs.
+
+## 2026-12-25: the live path and alerts, built and proven on recorded days, not switched on
+- The live board is written message by message by the archive's own parser, so nothing about a train is read in two ways. A message and our place in the feed are saved together: a stop or a crash neither loses nor repeats one.
+- Same result as the usual build: one train in 16 of 2026-10-16, every table equal but for a rounded last digit and three repeated coach counts. 6,000 look-ups at random minutes gave no difference.
+- The feed's JSON against the archive's XML: 18,836 of 18,861 messages of that day gave the same rows. The other 25 have two places at the same second, whose order the JSON does not carry.
+- Rehearsal in the feed's own format from the 2026-10-16 capture, whole country: nine hours in 70 s, about 410 MB of memory, 308 MB of disk. The site beside it was about 5 s behind. 19 of 4,000 look-ups differed from the archive's board, in each case for a train whose timetable or news was sent before the recording began.
+- Not connected to the live feed. Today's trains are on days kept for the next final test, so `--go-live` is needed and is my decision. Reading of closed days from the capture is refused, and their trains are taken out of open ones.
+- A day's timetable comes in between about 1 and 3 in the morning, so a site that begins later says that trains are missing.
+- Alerts to a closed phone use the web's push standard directly, with no company in between and no new download (`cryptography` was installed already). The message is sealed for the one browser; the code gives the standard's worked example exactly. Addresses are accepted only at the browser makers' push services. The journey and the address are deleted when the journey ends, or after 12 hours.
+- Tried end to end in a browser with the 09:05 from Euston, cancelled on 2026-10-08, up to handing the sealed message to the push service: that last step was replaced by a stand-in. UNTESTED: a real push service, a real phone.
+- Reason wording: no public list newer than 2016 was found. The current wording is in the feed supplier's daily reference file, so it can come with the live connection.
+- Hosting: one container for the site, feed and alerts, and Caddy in front for https. Both ran on the Mac with a recorded day. UNTESTED on a server. Steps in infra/HOSTING.md.
+- Train records end on 2026-10-07 and the pages name that day once it is more than two weeks back. Adding each live day to them is not built.
+- Reopen if: going live is agreed, or the push services refuse the messages.
+
+## 2026-12-25: connected to the live feed for a check
+- I agreed to connect, though days after 2026-12-21 are kept for the next final test. Only the plumbing was looked at: is it up to date, does it restart, do the pages answer. No forecast was scored, and the board is deleted day by day after two days.
+- Worked at once: signed in, caught up from 23:45 the evening before in under a minute, then about a minute or less behind. It was Christmas morning with 83 trains, so load on a normal weekday is still UNTESTED live.
+- Found and fixed: only stations with a train that day could be searched, so Birmingham was missing. All names are now loaded at the start.
+- Found and fixed: stopping the site left the feed running, and it kept the board locked against the next start. Tested by stopping and starting on the real feed, and in the test suite.
+- Found and fixed: with one train running the network page said 100% late. Under 20 trains it gives the count in words.
+- Phone check is on a real iPhone over the home network. The simulator and Xcode are dropped.
+- Over plain http on the home network a phone can't get alerts or offline pages: both need https, so a server.

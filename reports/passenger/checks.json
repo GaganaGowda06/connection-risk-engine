@@ -34,13 +34,13 @@
   "with_a_next_train": 96,
   "wrong": 0,
   "first": [],
-  "slowest_ms": 48
+  "slowest_ms": 53
  },
  "load_one_worker_8_users": {
-  "requests": 582,
+  "requests": 667,
   "errors": 0,
-  "per_second": 58,
-  "p95_ms": 363.6
+  "per_second": 67,
+  "p95_ms": 393.6
  },
  "restart_s": 1.2,
  "same_answers_after_kill": true

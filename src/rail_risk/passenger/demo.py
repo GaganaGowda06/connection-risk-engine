@@ -94,7 +94,8 @@ def write_day(root: Path, seed: int = 8) -> None:
                 )
                 act = plan + timedelta(minutes=round(late))
                 base = {"rid": rid, "delayed": False, "plat_suppressed": False, "suppressed": False,
-                        "actual_removed": False, "wt_arr": None, "wt_dep": None, "wt_pass": None}  # fmt: skip
+                        "actual_removed": False, "wt_arr": None, "wt_dep": None, "wt_pass": None,
+                        "loc_late_reason": None, "ts_late_reason": None, "length": None}  # fmt: skip
                 # what is ahead is expected as late as the train was at its last report
                 for c2, a2, d2 in calls[k:]:
                     for e2, p2 in (("arr", a2), ("dep", d2)):

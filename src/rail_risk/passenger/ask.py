@@ -13,6 +13,7 @@ from datetime import datetime
 from fastapi import HTTPException
 
 from rail_risk.passenger import journeys as J
+from rail_risk.passenger import pages as G
 from rail_risk.passenger.clock import LONDON
 
 # the first that matches is what the question is about
@@ -429,7 +430,16 @@ def reply(api, text: str, page: dict) -> dict:
     if not t:
         return done(NEEDS_TRAIN)
     if q.about == "why":
-        return done(f"I don't know why. {_where(s, t)}")
+        said = G.why(t)
+        if said and said["text"] is None:
+            return done(
+                f"The train company gave a reason, but we don't have the wording for it. {_where(s, t)}"
+            )
+        if said:
+            return done(
+                f"The train company says it's {said['for']} because of {said['text']}. {_where(s, t)}"
+            )
+        return done(f"The train company hasn't given a reason. {_where(s, t)}")
     if q.about == "change":
         if len(s.trains) < 2:
             return done(

@@ -1,0 +1,21 @@
+{
+  "name": "Will I make my change?",
+  "short_name": "My change",
+  "description": "Train times, your chance of making a change, and what to do when it goes wrong.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "lang": "en-GB",
+  "display": "standalone",
+  "background_color": "#12262b",
+  "theme_color": "#12262b",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-mask.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Station boards", "url": "/#/board" },
+    { "name": "Saved journeys", "url": "/#/saved" }
+  ]
+}
