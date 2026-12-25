@@ -18,6 +18,81 @@ operators:
       - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
       - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
       - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  GW:
+    name: Great Western Railway
+    status: verified
+    source_url: https://www.gwr.com/help-and-support/refunds-and-compensation/delay-repay
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: arrival at the destination, 15 or more minutes late
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  SW:
+    name: South Western Railway
+    status: verified
+    source_url: https://www.southwesternrailway.com/contact-and-help/delay-repay
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: >-
+      getting to the destination; for a cancelled train, on the next available train
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  AW:
+    name: Transport for Wales
+    status: verified
+    source_url: https://tfw.wales/help-and-contact/rail/delay-repay
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: the time you should have arrived at the final destination, not any one train
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  TP:
+    name: TransPennine Express
+    status: verified
+    source_url: https://www.tpexpress.co.uk/help/delay-repay-compensation
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: arrival at the final destination, 15 or more minutes late
+    note: >-
+      From 30 to 119 minutes the page gives a share of the relevant portion of a return. Each way is
+      counted as half of the return here, as the page's own first and last bands do.
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  HT:
+    name: Hull Trains
+    status: verified
+    source_url: https://www.hulltrains.co.uk/support-and-contact/refunds-and-compensation
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: how late you arrived at the destination
+    tiers:
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: null, single: 1.00, return: 0.50}
+  GC:
+    name: Grand Central
+    status: verified
+    source_url: https://www.grandcentralrail.com/help/refunds-and-compensation
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: the total length of the delay, 60 or more minutes
+    note: >-
+      The page gives a share of the relevant portion of a return. Each way is counted as half here.
+    tiers:
+      - {from_min: 60, to_min: 120, single: 0.50, return: 0.25}
+      - {from_min: 120, to_min: 180, single: 0.75, return: 0.375}
+      - {from_min: 180, to_min: null, single: 1.00, return: 0.50}
   LM:
     name: West Midlands Railway
     status: verified

@@ -65,6 +65,37 @@ CMD ["rail-risk", "serve", "--host", "0.0.0.0", "--port", "8000"]
 FROM api AS serve
 CMD ["python", "-m", "rail_risk.serving.run", "--serve"]
 
+# ---- passenger site: the website, the live feed and the alerts, without Spark, Java or MLflow --
+FROM ${PYTHON_IMAGE} AS site-build
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_NO_EDITABLE=1
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md LICENSE ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-group ui --no-install-project \
+      --no-install-package pyspark --no-install-package py4j --no-install-package mlflow \
+      --no-install-package mlflow-skinny --no-install-package mlflow-tracing --no-install-package polars
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --python .venv/bin/python --no-deps .
+
+FROM ${PYTHON_IMAGE} AS site
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 HOME=/home/app
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app
+WORKDIR /app
+COPY --from=site-build /app/.venv /app/.venv
+COPY config ./config
+# the live board, the followed journeys and the site's signing key live here, in a volume
+RUN mkdir -p /app/live && chown app:app /app/live
+USER app
+EXPOSE 8020
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8020/api/status', timeout=4)"
+CMD ["python", "-m", "rail_risk.passenger.run", "--host", "0.0.0.0", "--port", "8020"]
+
 # ---- UI runtime -----------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE} AS ui
 ENV PATH=/app/.venv/bin:$PATH \

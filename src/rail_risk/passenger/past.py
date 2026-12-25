@@ -108,8 +108,8 @@ class Spread:
 # ---------------------------------------------------------------- past changes
 
 
-def day_runs(root: Path, day: date, tpls: list[str]) -> list[tuple]:
-    """One row per train, side and day at each of the places."""
+def day_runs(root: Path, day: date, tpls: list[str], only: set[str] | None = None) -> list[tuple]:
+    """One row per train, side and day at each of the places. `only` as in history.day_stops."""
     con = duckdb.connect()
     con.execute("SET TimeZone='UTC'; SET memory_limit='2GB'; SET threads=2")
     for v, t, cols in (
@@ -117,6 +117,8 @@ def day_runs(root: Path, day: date, tpls: list[str]) -> list[tuple]:
         ("p", "schedule_points", ["rid", "tpl", "pt_arr", "pt_dep", "cancelled", "message_time"]),
         ("a", "stop_actuals", ["rid", "tpl", "event", "pt_arr", "pt_dep", "actual"]),
     ):
+        if v == "a" and not (root / t / f"service_date={day}").exists():
+            t = "stop_updates"
         if not train_pool_view(con, root, v, t, cols, [day]):
             raise ValueError(f"no {t} for {day}")
     at = ", ".join(f"'{t}'" for t in tpls)
@@ -129,11 +131,11 @@ def day_runs(root: Path, day: date, tpls: list[str]) -> list[tuple]:
     con.execute(f"""CREATE TEMP TABLE d AS SELECT rid, tpl, event AS side, {side.format("event")} AS plan,
         max(epoch(actual))::BIGINT AS act FROM a WHERE tpl IN ({at}) AND event IN ('arr', 'dep') GROUP BY ALL""")
     rows = con.execute(f"""
-        SELECT tpl, side, strftime(timezone('Europe/London', to_timestamp(plan)), '%H:%M'), toc, hc, '{day}',
+        SELECT rid, tpl, side, strftime(timezone('Europe/London', to_timestamp(plan)), '%H:%M'), toc, hc, '{day}',
                plan, CASE WHEN abs(act - plan) <= 43200 THEN act END, coalesce(gone, false)::INT
         FROM c JOIN f USING (rid) LEFT JOIN d USING (rid, tpl, side, plan)""").fetchall()
     con.close()
-    return rows
+    return [r[1:] for r in rows if only is None or r[0] in only]
 
 
 def write_runs(rows: list[tuple], dest: Path) -> int:
@@ -151,6 +153,19 @@ def write_runs(rows: list[tuple], dest: Path) -> int:
     out.close()
     os.replace(tmp, dest)
     return len(rows)
+
+
+def add_runs(rows: list[tuple], dest: Path, most_days: int) -> int:
+    """Put one more day in the file the site is reading, and let the oldest go."""
+    con = sqlite3.connect(dest, timeout=30)
+    with con:
+        con.execute("DELETE FROM runs WHERE day = ?", (rows[0][5],))
+        con.executemany("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?)", rows)
+        days = [r[0] for r in con.execute("SELECT DISTINCT day FROM runs ORDER BY day DESC")]
+        if len(days) > most_days:
+            con.execute("DELETE FROM runs WHERE day <= ?", (days[most_days],))
+    con.close()
+    return min(len(days), most_days)
 
 
 def day_kind(day: str) -> str:

@@ -2766,6 +2766,7 @@ source = { editable = "." }
 default-groups = ["dev", "ui"]
 dependencies = [
     { name = "confluent-kafka" },
+    { name = "cryptography" },
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -2803,6 +2804,7 @@ ui = [
 [package.metadata]
 requires-dist = [
     { name = "confluent-kafka", specifier = ">=2.16.0" },
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "duckdb", specifier = "==1.5.6" },
     { name = "fastapi", specifier = ">=0.143.1" },
     { name = "httpx", specifier = ">=0.28.1" },

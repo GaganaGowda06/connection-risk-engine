@@ -2,20 +2,26 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Will I make my change?</title>
-<meta name="description" content="The chance of making your train change, worked out from how trains are running.">
+<meta name="description" content="Live trains, the chance of making your change, and what to do when it goes wrong.">
+<meta name="theme-color" content="#12262b">
+<meta name="apple-mobile-web-app-title" content="My change">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<div id="mode" class="mode" hidden></div>
 <header class="top">
+  <button type="button" id="back" aria-label="Back" hidden></button>
   <a class="brand" href="#/">Will I make my change?</a>
-  <nav aria-label="Main"><a href="#/scorecard">Track record</a> <a href="#/about">About the numbers</a></nav>
+  <button type="button" id="share" aria-label="Share this page" hidden></button>
 </header>
+<nav id="tabs" class="tabs" aria-label="Main"></nav>
+<div id="mode" class="mode" hidden></div>
 <div id="alert" class="alert" role="status" hidden></div>
 <div id="say" class="sr" role="status"></div>
 <main id="main" tabindex="-1"></main>

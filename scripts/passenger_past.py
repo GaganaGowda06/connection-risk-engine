@@ -5,7 +5,8 @@
 uv run python scripts/passenger_past.py            # spread.json from train days, then the runs table
 
 The arrival ranges are fitted on every fifth train day and checked on the validation days, which
-are written beside them. The runs table covers the open days from --first to --last.
+are written beside them. The runs table covers every open day from --first, with the days the final
+test has used (records.open_days).
 """
 
 import argparse
@@ -15,11 +16,12 @@ from datetime import date
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
 from rail_risk.baselines.split import network_split
-from rail_risk.connections import build as B
+from rail_risk.ingest import pport_extract as P
+from rail_risk.passenger import daytime as D
 from rail_risk.passenger import past as H
+from rail_risk.passenger import records as K
 from rail_risk.passenger.upkeep import write_json
 
 ROOT = Path("data/interim/pport")
@@ -31,21 +33,31 @@ def one(day: date) -> dict:
     return H.errors(ROOT, day, REF).fetchnumpy()
 
 
-def runs_of(day: date) -> list[tuple]:
-    return H.day_runs(ROOT, day, hub_places())
-
-
-def hub_places() -> list[str]:
-    hubs = B.load_config(Path("config/passenger.yaml"))["hubs"]
-    tc = pd.read_parquet(REF)
-    return sorted(tc[tc["crs"].isin(hubs)]["tiploc"].unique())
+def runs_of(job: tuple[date, str]) -> list[tuple]:
+    day, kind = job
+    if kind == "open":
+        return H.day_runs(ROOT, day, K.hub_places())
+    with P.reading_split("fresh_test", "train_records"):
+        if P.closed_days([day], "fresh_test"):
+            raise PermissionError(f"{day} is kept for the next final test")
+        only = D.daytime_trains(K.USED, day) if kind == "daytime" else None
+        return H.day_runs(K.USED, day, K.hub_places(), only)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--first", type=date.fromisoformat, default=date(2026, 7, 27))
-    ap.add_argument("--last", type=date.fromisoformat, default=date(2026, 10, 7))
+    ap.add_argument("--only-runs", action="store_true", help="leave the arrival ranges as they are")
     args = ap.parse_args()
+    if not args.only_runs:
+        ranges()
+    with ProcessPoolExecutor(4) as ex:
+        rows = [r for day in ex.map(runs_of, K.open_days(args.first)) for r in day]
+    n = H.write_runs(rows, RUNS)
+    print(len({r[5] for r in rows}), "days", n, "rows", f"{RUNS.stat().st_size / 1e6:.0f} MB")
+
+
+def ranges() -> None:
     split, _ = network_split()
     fit, check = list(split.train)[::5], list(split.validation)
     with ProcessPoolExecutor(4) as ex:
@@ -68,11 +80,6 @@ def main() -> None:
     }  # fmt: skip
     write_json(H.SPREAD, {"levels": H.LEVELS, "days": [str(d) for d in fit], "checked": checked, "cells": cells})  # fmt: skip
     print(json.dumps(checked))
-    open_days = sorted(d for b in (split.train, split.validation) for d in b if args.first <= d <= args.last)  # fmt: skip
-    with ProcessPoolExecutor(4) as ex:
-        rows = [r for day in ex.map(runs_of, open_days) for r in day]
-    n = H.write_runs(rows, RUNS)
-    print(len(open_days), "days", n, "rows", f"{RUNS.stat().st_size / 1e6:.0f} MB")
 
 
 if __name__ == "__main__":

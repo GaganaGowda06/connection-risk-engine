@@ -93,3 +93,76 @@ services:
     volumes:
       - ./data:/app/data
     restart: unless-stopped
+
+  # The passenger site. On a computer it replays a recorded day:
+  #   docker compose --profile site up --build site            # http://127.0.0.1:8020
+  # On a server, with the domain's address pointing at it and the feed's keys in .env:
+  #   RAIL_DOMAIN=example.org docker compose --profile hosted up -d --build
+  # infra/HOSTING.md has the steps. The hosted one connects to the live feed.
+  site: &site
+    profiles: [site]
+    build:
+      context: .
+      target: site
+    image: rail-risk-site:latest
+    ports:
+      - "127.0.0.1:8020:8020"
+    volumes: &site-data
+      - ./data/interim/passenger:/app/data/interim/passenger:ro
+      - ./data/interim/ref:/app/data/interim/ref:ro
+      - ./data/ref:/app/data/ref:ro
+      - ./reports/passenger:/app/reports/passenger:ro
+      - ./reports/serving:/app/reports/serving:ro
+      - site-live:/app/live
+    environment: &site-env
+      RAIL_LEDGER: ""
+      RAIL_ALERTS: /app/live/alerts.sqlite
+      RAIL_PUSH_KEY: /app/live/push_key.pem
+    command: ["python", "-m", "rail_risk.passenger.run", "--host", "0.0.0.0", "--port", "8020", "--at", "2026-10-08T17:50"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 3g
+    init: true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+  site-hosted:
+    <<: *site
+    profiles: [hosted]
+    ports: []
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *site-env
+      RAIL_BOARD: /app/live/live.sqlite
+      RAIL_SITE: https://${RAIL_DOMAIN:-localhost}
+      # what grows every night starts as a copy of the built files
+      RAIL_RECORDS: /app/live/records
+      RAIL_HISTORY: /app/live/history.sqlite
+      RAIL_PAST: /app/live/past.sqlite
+      RAIL_WATCH_LOG: /app/live/alerts.log
+      # only the front door can reach this container, so the visitor's address it passes on is right
+      FORWARDED_ALLOW_IPS: "*"
+    command: ["python", "-m", "rail_risk.passenger.run", "--live", "--go-live", "--host", "0.0.0.0", "--port", "8020", "--workers", "${SITE_WORKERS:-2}"]
+
+  # the front door: gets and renews the https certificate by itself
+  front:
+    image: caddy:2-alpine
+    profiles: [hosted]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      RAIL_DOMAIN: ${RAIL_DOMAIN:-localhost}
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - front-data:/data
+    depends_on: [site-hosted]
+    restart: unless-stopped
+
+volumes:
+  site-live:
+  front-data:

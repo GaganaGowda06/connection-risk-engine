@@ -65,7 +65,8 @@ def point(rid, seq, tpl, arr=None, dep=None, seen="02:00", cancelled=False):
 def upd(rid, tpl, event, seen, arr=None, dep=None, **k):
     base = {"rid": rid, "tpl": tpl, "event": event, "pt_arr": arr and T(arr), "pt_dep": dep and T(dep),
             "est": None, "actual": None, "delayed": False, "plat": None, "plat_suppressed": False,
-            "suppressed": False, "actual_removed": False, "wt_arr": None, "wt_dep": None, "wt_pass": None, "message_time": seen}  # fmt: skip
+            "suppressed": False, "actual_removed": False, "wt_arr": None, "wt_dep": None, "wt_pass": None,
+            "loc_late_reason": None, "ts_late_reason": None, "length": None, "message_time": seen}  # fmt: skip
     return {**base, **k}
 
 
@@ -82,7 +83,7 @@ def make_day(root, split="train_pool"):
         point(OUT, 9, "EUSTON", arr="10:40", seen="09:10", cancelled=True),
         point(EARLY, 0, "BRST", dep="07:20"), point(EARLY, 9, "NEWST", arr="08:30"),
         point(GONE, 0, "NEWST", dep="09:30"), point(GONE, 9, "EUSTON", arr="10:50"),
-        point("202610080000009", 0, "NEWST", dep="09:25"),
+        point("202610080000009", 0, "NEWST", dep="09:25"), point("202610080000009", 5, "EUSTON", arr="12:25"),
     ], split)  # fmt: skip
     write(root, "stop_updates", [
         upd(IN, "BRST", "dep", T("08:03", 20), dep="08:00", actual=T("08:03")),
@@ -140,7 +141,7 @@ def client(day, monkeypatch):
     monkeypatch.setattr(A, "LEDGER", day / "ledger.sqlite")
     monkeypatch.setattr(A, "_local", type("L", (), {})())
     monkeypatch.setattr(A, "scorer", FakeScorer)
-    monkeypatch.setattr(A, "_trains", (0, {}))
+    monkeypatch.setattr(A, "_trains", {})
     A._asked.update(minute=0, by={})
     monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
     c = TestClient(A.app)
@@ -418,7 +419,7 @@ def test_a_direct_train_cut_short_can_still_start_a_journey(client, altered, mon
     gone = 0
     assert ask_changes(client, "07:30").json()["changes"] == []
     gone = 1
-    A._trains = (0, {})
+    A._trains = {}
     found = ask_changes(client, "07:30").json()["changes"]
     assert [c["inbound_rid"] for c in found] == [IN]
 
@@ -473,10 +474,11 @@ def test_one_address_cannot_ask_without_end(client, monkeypatch):
     assert c.get("/api/stations", params={"q": "bri"}).status_code == 200
 
 
-def test_only_the_newest_moment_is_kept_in_memory(client):
-    for at in ("08:05", "08:06", "08:07"):
+def test_only_the_newest_moments_are_kept_in_memory(client):
+    for at in ("08:05", "08:06", "08:07", "08:08", "08:09"):
         client(at).get(f"/api/train/{IN}")
-        assert len(A._trains[1]) == 1
+        assert E(at) in A._trains and len(A._trains) <= 3
+    assert E("08:05") not in A._trains
 
 
 def test_the_demo_day_works_without_any_real_data(tmp_path):
