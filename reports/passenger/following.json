@@ -1,0 +1,19 @@
+{
+ "days": [
+  "2026-09-25",
+  "2026-09-26",
+  "2026-10-07",
+  "2026-10-08"
+ ],
+ "journeys": 1116,
+ "ended_and_reported": 1046,
+ "told_another_way_is_sooner": 34,
+ "sooner": 31,
+ "same": 2,
+ "later": 1,
+ "mean_min_saved": 40.6,
+ "median_min_saved": 35.5,
+ "told_but_end_not_reported": 5,
+ "journeys_forced_to_change": 118,
+ "how": "guarded() in scripts/passenger_check_trips.py, seeds 100 to 219 on each pair of days, against the same journey without optional changes"
+}

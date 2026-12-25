@@ -107,13 +107,12 @@ def refresh_widths(run_id: str) -> dict:
     }  # fmt: skip
 
 
-def day_rows(day: date, config: dict) -> pd.DataFrame:
-    """Labelled pairs of one validation day, while the first train had not arrived, where both
+def day_rows(day: date, config: dict, block: str = "validation") -> pd.DataFrame:
+    """Labelled pairs of one validation or used_check day, while the first train had not arrived, where both
     trains' service groups or the station were kept out of training."""
-    split, _ = network_split()
-    if day not in split.validation:
+    if block == "validation" and day not in network_split()[0].validation:
         raise Refused(f"{day} is not a validation day, so it is not scored here.")
-    f = PAIRS / "validation" / f"service_date={day}" / "part.parquet"
+    f = PAIRS / block / f"service_date={day}" / "part.parquet"
     if not f.exists():
         raise Refused(f"No pairs for {day}: run scripts/passenger_build_pairs.py.")
     df = DD.labelled(DD.flag_groups(pd.read_parquet(f), config))
@@ -144,11 +143,11 @@ def score_day(scorer: Scorer, day: date) -> dict:
     }  # fmt: skip
 
 
-def compare(new: Scorer, old: Scorer, days: list[date]) -> dict:
+def compare(new: Scorer, old: Scorer, days: list[date], block: str = "validation") -> dict:
     """The candidate against the served model on the same rows."""
     parts = []
     for d in days:
-        df = day_rows(d, new.config)
+        df = day_rows(d, new.config, block)
         y = df["miss"].to_numpy(float)
         p, q = new.predict(df)["p_model"].to_numpy(), old.predict(df)["p_model"].to_numpy()
         parts.append(pd.DataFrame({"y": y, "p": p, "q": q, "day": str(d)}))
@@ -188,17 +187,31 @@ def put_live(run_id: str, why: str, check: dict | None = None) -> None:
     )
 
 
+def check_days() -> list[date]:
+    """The used days kept out of every fit, for comparing models."""
+    files = sorted((PAIRS / "used_check").glob("service_date=*/part.parquet"))
+    return [date.fromisoformat(f.parent.name.split("=")[1]) for f in files]
+
+
 def promote(run_id: str) -> dict:
-    """Serve the run only if it is clearly better than the one being served."""
+    """Serve the run only if it is clearly better than the one being served. A run fitted with used
+    days is judged on the used days it did not see, and must not be clearly worse on validation."""
     now = served()
     if now == run_id:
         raise Refused("That run is already being served.")
     split, _ = network_split()
     new, old = (Scorer(MODELS / f"{r}.joblib", GUARD) for r in (run_id, now))
-    c = compare(new, old, list(split.validation))
+    c, where = compare(new, old, list(split.validation)), "validation days"
+    if joblib.load(MODELS / f"{run_id}.joblib").get("used_days"):
+        if not (days := check_days()):
+            raise Refused("No used_check pairs: run scripts/passenger_build_pairs.py --used.")
+        if c["difference_ci95"][0] > 0:
+            raise Refused(f"Not promoted, it is worse on validation days: {json.dumps(c)}")
+        c = {**compare(new, old, days, "used_check"), "validation": c}
+        where = f"{days[0]} to {days[-1]}"
     if not (c["difference_ci95"][1] < 0 and c["new_ece"] <= MAX_ECE):
         raise Refused(f"Not promoted, it is not clearly better than {now}: {json.dumps(c)}")
-    put_live(run_id, f"beat {now} on validation days", c)
+    put_live(run_id, f"beat {now} on {where}", c)
     return c
 
 

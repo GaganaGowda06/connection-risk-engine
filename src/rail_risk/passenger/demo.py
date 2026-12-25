@@ -146,6 +146,7 @@ def main() -> None:
         RAIL_BOARD=str(a.dir / "board.sqlite"),
         RAIL_MCT=str(a.dir / "mct.csv"),
         RAIL_LEDGER="",
+        RAIL_PAST=str(a.dir / "no-past-days.sqlite"),
         RAIL_CHANGE_MODELS="data/sample/passenger",
         RAIL_CHANGE_CARD="data/sample/passenger/model.json",
         RAIL_DEMO="1",

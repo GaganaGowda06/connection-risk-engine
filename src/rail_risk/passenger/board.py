@@ -26,6 +26,8 @@ TABLES = {
     "visits": "rid TEXT, crs TEXT, arr INT, dep INT, seen REAL",
     # two trains that run as one from (JJ) or up to (VV) a place
     "joins": "a TEXT, z TEXT, kind TEXT, tpl TEXT, t REAL, off INT",
+    # z is the next trip of the vehicle that runs a, from the same place
+    "turns": "a TEXT, z TEXT, tpl TEXT, t REAL, off INT",
     "events": (
         "rid TEXT, tpl TEXT, arr INT, dep INT, event TEXT, t INT, est INT, actual INT, "
         "delayed INT, plat TEXT, removed INT"
@@ -44,6 +46,7 @@ INDEXES = (
     "CREATE INDEX ix_visits_arr ON visits (crs, arr, rid, seen)",
     "CREATE INDEX ix_visits_rid ON visits (rid, crs)",
     "CREATE INDEX ix_joins ON joins (a, z)",
+    "CREATE INDEX ix_turns ON turns (z, tpl, t)",
     "CREATE INDEX ix_calls_rid ON calls (rid, seen)",
     "CREATE INDEX ix_trains_rid ON trains (rid, seen)",
     "CREATE INDEX ix_events_rid ON events (rid, t)",
@@ -181,6 +184,10 @@ def build(
                        (coalesce(is_cancelled, false) OR coalesce(is_deleted, false))::INT
                 FROM j WHERE category IN ('JJ', 'VV')""",
             )
+            n["turns"] = _copy(con, out, "turns", """
+                SELECT main_rid, assoc_rid, tiploc, epoch(message_time),
+                       (coalesce(is_cancelled, false) OR coalesce(is_deleted, false))::INT
+                FROM j WHERE category = 'NP' AND main_rid IN (FROM keep) AND assoc_rid IN (FROM keep)""")  # fmt: skip
         n["visits"] = out.execute(
             "INSERT INTO visits SELECT rid, crs, arr, dep, min(seen) FROM calls "
             "WHERE crs IS NOT NULL GROUP BY rid, crs, arr, dep"
@@ -284,6 +291,14 @@ class Board:
             (tpl, now, one, two, two, one),
         ).fetchone()
         return r is not None and not r["off"]
+
+    def previous(self, rid: str, tpl: str, now: int) -> str | None:
+        """The trip this train's vehicle makes before it, by the newest message about the link."""
+        r = self.con.execute(
+            "SELECT a, off FROM turns WHERE z = ? AND tpl = ? AND t <= ? ORDER BY t DESC, rowid DESC LIMIT 1",
+            (rid, tpl, now),
+        ).fetchone()
+        return None if r is None or r["off"] else r["a"]
 
     def candidates(
         self,

@@ -187,6 +187,10 @@ def partial_days(stats_dir: Path) -> list[str]:
 
 
 _ACTIVE_SPLIT = "train_pool"
+# The final test of 2026-12-24 used the locked days up to here, so a retrain may read them. Every
+# later day is kept for the next final test: no purpose opens one yet.
+USED_THROUGH = date(2026, 12, 21)
+_LAST_DAY: date | None = None
 GATE_THRESHOLD = Path("reports/serving/guard_threshold.json")
 GATE_DONE = Path("reports/serving/oot_replay_scored.json")
 GATE_GUARD_V2 = Path("reports/serving/guard_v2.json")
@@ -246,9 +250,28 @@ def fresh_gate() -> None:
 def closed_days(days: list[date], split: str, cfg: Stage1Config | None = None) -> list[date]:
     """The fresh_test dates in `days` that a reader working on another split must not touch."""
     cfg = cfg or load_stage1_config()
+    shut = sorted(d for d in days if split_for(d, cfg) == "fresh_test")
     if split == "fresh_test":
-        return []
-    return sorted(d for d in days if split_for(d, cfg) == "fresh_test")
+        return [d for d in shut if _LAST_DAY and d > _LAST_DAY]
+    return shut
+
+
+def used_gate() -> None:
+    """The used days open for training only after the final test on them was scored."""
+    if not FRESH_DONE.exists():
+        raise PermissionError(f"the final test comes first: there is no {FRESH_DONE}")
+
+
+def _partitions(out: Path, table: str, service_dates: list[date] | None) -> list[Path]:
+    """The files of the service dates given (all when None), never past the last open day."""
+    if service_dates is None:
+        parts = (out / table).glob("service_date=*/*.parquet")
+    else:
+        parts = (
+            p for d in service_dates for p in (out / table / f"service_date={d}").glob("*.parquet")
+        )
+    last = f"service_date={_LAST_DAY}" if _LAST_DAY else None
+    return sorted(p for p in parts if last is None or p.parent.name <= last)
 
 
 @contextmanager
@@ -256,24 +279,30 @@ def reading_split(split: str, purpose: str):
     """Let train_pool_table read one other split inside the block. fresh_test opens only for the
     final test, once, after the freeze. Only the February stress report
     may read winter_test, once; oot_week opens only for the Stage 6 replay (once) and the one
-    labelled second look at the 2026-10-20 gap (once)."""
-    global _ACTIVE_SPLIT
+    labelled second look at the 2026-10-20 gap (once). A retrain may read the fresh_test days the
+    final test has used, up to USED_THROUGH and no further."""
+    global _ACTIVE_SPLIT, _LAST_DAY
+    last = None
     if (split, purpose) == ("oot_week", "oot_replay"):
         replay_gate()
     elif (split, purpose) == ("oot_week", "oot_gap_second_look"):
         second_look_gate()
     elif (split, purpose) == ("fresh_test", "final_test"):
         fresh_gate()
+    elif (split, purpose) == ("fresh_test", "retrain"):
+        used_gate()
+        last = USED_THROUGH
     elif purpose == "pair_label_audit" and split in ("oot_week", "winter_test"):
         if GATE_AUDIT.exists():  # counting only, once: the audit writes this file when done
             raise PermissionError(f"the pair label audit was already done: {GATE_AUDIT}")
     elif split != "winter_test" or purpose != "february_stress":
         raise ValueError(f"reading split {split!r} for {purpose!r} is not allowed")
-    previous, _ACTIVE_SPLIT = _ACTIVE_SPLIT, split
+    previous = _ACTIVE_SPLIT, _LAST_DAY
+    _ACTIVE_SPLIT, _LAST_DAY = split, last
     try:
         yield
     finally:
-        _ACTIVE_SPLIT = previous
+        _ACTIVE_SPLIT, _LAST_DAY = previous
 
 
 def train_pool_table(
@@ -288,12 +317,7 @@ def train_pool_table(
 
     `service_dates` limits the read to those partitions (a day at a time keeps memory small);
     `where` adds a row filter on top of the split filter."""
-    if service_dates is None:
-        parts = sorted((out / table).glob("service_date=*/*.parquet"))
-    else:
-        parts = sorted(
-            p for d in service_dates for p in (out / table / f"service_date={d}").glob("*.parquet")
-        )
+    parts = _partitions(out, table, service_dates)
     if not parts:
         return pa.table({})
     dataset = ds.dataset([str(p) for p in parts], format="parquet")
@@ -313,9 +337,7 @@ def train_pool_view(
     `service_dates`, limited to the active split (train_pool unless reading_split opened another)
     and to `columns`. DuckDB pushes column and row filters of later queries into the Parquet
     scan, so nothing is loaded whole. Returns False when there is no partition."""
-    parts = sorted(
-        p for d in service_dates for p in (out / table / f"service_date={d}").glob("*.parquet")
-    )
+    parts = _partitions(out, table, service_dates)
     if not parts:
         return False
     files = ", ".join("'" + str(p).replace("'", "''") + "'" for p in parts)

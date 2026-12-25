@@ -39,6 +39,7 @@ def compared(monkeypatch):
     def set_to(ci, ece=0.01):
         monkeypatch.setattr(U, "Scorer", lambda *a: None)
         monkeypatch.setattr(U, "compare", lambda *a: {"difference_ci95": ci, "new_ece": ece})
+        monkeypatch.setattr(U.joblib, "load", lambda f: {})
 
     return set_to
 
@@ -58,6 +59,37 @@ def test_a_run_that_is_not_clearly_better_or_is_badly_calibrated_stays_out(shop,
     with pytest.raises(U.Refused, match="Not promoted"):
         U.promote("new")
     assert live(shop) == ("old", "old")
+
+
+@pytest.mark.parametrize(
+    "check_ci,validation_ci,days,ok",
+    [
+        ([-0.002, -0.001], [-0.001, 0.001], 1, True),
+        ([-0.002, 0.001], [-0.002, -0.001], 1, False),  # validation alone is not enough
+        ([-0.002, -0.001], [0.001, 0.002], 1, False),
+        ([-0.002, -0.001], [-0.002, -0.001], 0, False),
+    ],
+)
+def test_a_run_fitted_on_used_days_is_judged_on_the_ones_it_did_not_see(
+    shop, monkeypatch, check_ci, validation_ci, days, ok
+):
+    def compare(new, old, ds, block="validation"):
+        return {
+            "difference_ci95": check_ci if block == "used_check" else validation_ci,
+            "new_ece": 0.01,
+        }
+
+    monkeypatch.setattr(U, "Scorer", lambda *a: None)
+    monkeypatch.setattr(U, "compare", compare)
+    monkeypatch.setattr(U.joblib, "load", lambda f: {"used_days": ["2026-10-26"]})
+    monkeypatch.setattr(U, "check_days", lambda: [date(2026, 12, 8)] * days)
+    if ok:
+        U.promote("new")
+        assert "2026-12-08" in U.history()[-1]["why"]
+    else:
+        with pytest.raises(U.Refused):
+            U.promote("new")
+    assert live(shop)[0] == ("new" if ok else "old")
 
 
 def test_an_unfinished_run_and_an_empty_history_are_refused(shop, compared):
