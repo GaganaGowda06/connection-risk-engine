@@ -65,10 +65,6 @@ History comes from the community Darwin archive. DuckDB builds point-in-time sna
 - Only three hubs were tested for connections on the test week. The passenger website's 20 stations were tested in the final test, where York had too few predictions to judge.
 - Live capture is not proven (test 6b). My laptop capture lost 54% to 80% of messages per day, measured on 17 to 23 October, while the Mac slept, and no always-on host was run.
 
-## In progress
-
-I am capturing live train position from the Network Rail Train Describer feed. No result is claimed yet.
-
 ## Run it
 
 You need Docker (Colima works). No keys, no data and no Java are needed for this path. From a fresh clone:
