@@ -366,7 +366,7 @@ def test_a_refund_can_be_tried_for_any_delay(client):  # noqa: F811
     ask = lambda late: c.get("/api/refund-rule", params={"toc": "VT", "late": late}).json()  # noqa: E731,E501  # fmt: skip
     assert ask(0)["share"] is None and ask(20)["share"]["single"] == 0.25
     assert ask(65)["share"]["single"] == 1.0
-    assert not c.get("/api/refund-rule", params={"toc": "NT", "late": 40}).json()["checked"]
+    assert not c.get("/api/refund-rule", params={"toc": "SR", "late": 40}).json()["checked"]
 
 
 def test_a_route_can_go_through_a_station_or_keep_away_from_it(tmp_path):

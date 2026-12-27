@@ -87,6 +87,22 @@ def test_an_unchecked_company_gets_no_share_and_a_checked_one_its_own_tier():
     assert J.claim_rule("VT", "Avanti West Coast", 20)["share"]["single"] == 0.25
 
 
+@pytest.mark.parametrize("toc", ["CC", "CH", "NT", "SE"])
+def test_companies_that_pay_from_15_minutes(toc):
+    share = lambda late: J.claim_rule(toc, "", late)["share"]  # noqa: E731
+    assert share(14) is None
+    assert share(15) == share(29) == {"single": 0.25, "return": 0.125}
+    assert share(30) == share(59) == {"single": 0.5, "return": 0.25}
+    assert share(60) == share(119) == {"single": 1.0, "return": 0.5}
+    assert share(120) == {"single": 1.0, "return": 1.0}
+
+
+def test_lumo_pays_from_30_minutes_and_half_a_return_at_most():
+    share = lambda late: J.claim_rule("LD", "Lumo", late)["share"]  # noqa: E731
+    assert share(29) is None and share(30) == share(59) == {"single": 0.5, "return": 0.25}
+    assert share(60) == share(200) == {"single": 1.0, "return": 0.5}
+
+
 # ---- past days
 
 

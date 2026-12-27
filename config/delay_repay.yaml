@@ -93,6 +93,70 @@ operators:
       - {from_min: 60, to_min: 120, single: 0.50, return: 0.25}
       - {from_min: 120, to_min: 180, single: 0.75, return: 0.375}
       - {from_min: 180, to_min: null, single: 1.00, return: 0.50}
+  CC:
+    name: c2c
+    status: verified
+    source_url: https://www.c2c-online.co.uk/help_centre/compensation/how-much-will-i-be-repaid/
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: how long you were delayed on the journey
+    note: >-
+      The page gives shares of a single journey, and a full return from 120 minutes. The company's page on
+      ticket types counts one journey of a return as half its cost, so each return share here is half.
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  CH:
+    name: Chiltern Railways
+    status: verified
+    source_url: https://www.chilternrailways.co.uk/compensation
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: the delay in reaching the destination
+    note: >-
+      The table starts at 15 minutes, though the text beside it says more than 15. The page limits claims to
+      causes within the railway industry's control.
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  LD:
+    name: Lumo
+    status: verified
+    source_url: https://www.lumo.co.uk/help/delay-repay
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: a journey delayed by 30 or more minutes
+    tiers:
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: null, single: 1.00, return: 0.50}
+  NT:
+    name: Northern
+    status: verified
+    source_url: https://www.northernrailway.co.uk/about-us/passengers-charter
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: getting to the destination 15 or more minutes later than scheduled
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
+  SE:
+    name: Southeastern
+    status: verified
+    source_url: https://www.southeasternrailway.co.uk/help/support/faqs/refunds/delay-repay
+    checked: 2026-12-25
+    claim_window_days: 28
+    measured_at: getting to the destination 15 or more minutes late
+    tiers:
+      - {from_min: 15, to_min: 30, single: 0.25, return: 0.125}
+      - {from_min: 30, to_min: 60, single: 0.50, return: 0.25}
+      - {from_min: 60, to_min: 120, single: 1.00, return: 0.50}
+      - {from_min: 120, to_min: null, single: 1.00, return: 1.00}
   LM:
     name: West Midlands Railway
     status: verified
