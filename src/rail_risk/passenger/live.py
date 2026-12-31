@@ -25,7 +25,7 @@ from rail_risk.passenger.board import INDEXES, NOT_TRAINS, STATION_REF, TABLES
 from rail_risk.passenger.clock import LONDON
 
 # child elements that hold text. Everything else that is a plain value is an attribute.
-TEXT = {"LateReason", "cancelReason", "plat", "length", "suppr"}
+TEXT = {"LateReason", "cancelReason", "plat", "length", "suppr", "Msg", "p"}
 KEEP_DAYS = 2  # a board holds yesterday and today, and what is already known of tomorrow
 HELD_TRAINS = 40_000  # what is remembered of each train between messages; the rest is read back
 TRUE_TRAINS = {x.strip("' ") for x in NOT_TRAINS.strip("()").split(",")}
@@ -33,7 +33,15 @@ LIVE_TABLES = {
     "feed": "part INTEGER PRIMARY KEY, next INT",
     # the first arrival and the first cancellation of a train at a place are counted once
     "once": "rid TEXT, tpl TEXT, what TEXT, PRIMARY KEY (rid, tpl, what)",
+    # trains taken from the timetable file, until the feed says something about them
+    "filled": "rid TEXT PRIMARY KEY",
+    # messages about lines and stations, how full a train is, and what its coaches are
+    "notes": "id TEXT PRIMARY KEY, t REAL, cat TEXT, sev INT, body TEXT, url TEXT, places TEXT",
+    "loads": "rid TEXT, tpl TEXT, coach TEXT, pct INT, t REAL, PRIMARY KEY (rid, tpl, coach)",
+    "cars": "rid TEXT, coach TEXT, cls TEXT, toilet INT, PRIMARY KEY (rid, coach)",
 }
+LATER_TABLES = ("filled", "notes", "loads", "cars")  # a file from before them gets them
+LOST_S = 3600  # the feed keeps an hour, so after a longer silence a withdrawal can be lost
 EXTRA_INDEXES = (
     "CREATE INDEX ix_arrivals_t ON arrivals (day)",
     "CREATE INDEX ix_cancels_t ON cancels (day)",
@@ -48,13 +56,14 @@ def from_json(payload: dict[str, Any]) -> etree._Element:
 
 
 def _element(name: str, value: Any) -> etree._Element:
-    el = etree.Element(name)
+    el, tails = etree.Element(name), []
     if not isinstance(value, dict):
         el.text = None if value is None else str(value)
         return el
     for k, v in value.items():
         if k == "":
-            el.text = str(v)
+            tails = v[1:] if isinstance(v, list) else []
+            el.text = str(v[0] if isinstance(v, list) and v else v)
         elif isinstance(v, list | dict) or k in TEXT:
             for x in v if isinstance(v, list) else [v]:
                 el.append(_element(k, x))
@@ -62,6 +71,8 @@ def _element(name: str, value: Any) -> etree._Element:
             el.set(k, str(v))
     if name == "schedule":
         _in_order(el)
+    for child, text in zip(el, tails, strict=False):
+        child.tail = str(text)  # the words after a link
     return el
 
 
@@ -131,6 +142,9 @@ class LiveBoard:
             for sql in INDEXES:
                 if " ON buses " in sql:
                     self.con.execute(sql)
+        for name in LATER_TABLES:
+            self.con.execute(f"CREATE TABLE IF NOT EXISTS {name} ({LIVE_TABLES[name]})")
+        self.filled = {r[0] for r in self.con.execute("SELECT rid FROM filled")}
         rows = duckdb.sql(
             "SELECT tiploc, any_value(crs), any_value(coalesce(station_name, naptan_name)) "
             f"FROM '{station_ref}' WHERE crs IS NOT NULL GROUP BY tiploc"
@@ -149,6 +163,29 @@ class LiveBoard:
         r = self.con.execute("SELECT max(m) FROM minutes").fetchone()
         self.last = (r[0] or 0) * 60.0
         self.counts: Counter = Counter()
+
+    def add_places(self, more: list[tuple[str, str, str]], names: dict[str, str]) -> int:
+        """Stations that our own list has no code for, such as the Elizabeth line's under London.
+        Trains already written without one get it too."""
+        new = {
+            tpl: (crs, names.get(crs, name)) for tpl, crs, name in more if tpl not in self.places
+        }
+        self.places.update(new)
+        self.con.executemany("INSERT OR IGNORE INTO stations VALUES (?, ?)", sorted(set(new.values())))  # fmt: skip
+        lost = [r[0] for r in self.con.execute("SELECT DISTINCT tpl FROM calls WHERE crs IS NULL") if r[0] in new]  # fmt: skip
+        self.con.execute("CREATE TEMP TABLE IF NOT EXISTS put_right (tpl TEXT PRIMARY KEY, crs TEXT)")  # fmt: skip
+        self.con.execute("DELETE FROM put_right")
+        self.con.executemany("INSERT INTO put_right VALUES (?, ?)", [(x, new[x][0]) for x in lost])
+        self.con.execute(
+            "INSERT INTO visits SELECT c.rid, p.crs, c.arr, c.dep, min(c.seen) FROM calls c JOIN put_right p "
+            "ON p.tpl = c.tpl WHERE c.crs IS NULL GROUP BY c.rid, p.crs, c.arr, c.dep"
+        )
+        self.con.execute(
+            "UPDATE calls SET crs = (SELECT crs FROM put_right p WHERE p.tpl = calls.tpl) "
+            "WHERE crs IS NULL AND tpl IN (SELECT tpl FROM put_right)"
+        )
+        self.trains.clear()
+        return len(new)
 
     # ---- the feed's place
 
@@ -193,6 +230,8 @@ class LiveBoard:
         if self.since is None:
             self.since = us / 1e6
             self.con.execute("INSERT INTO meta VALUES ('since', ?)", (str(self.since),))
+        if us / 1e6 - self.last > LOST_S:
+            self.con.execute("DELETE FROM notes")
         self.last = max(self.last, us / 1e6)
         msg = {"us": us, "ordinal": ordinal, "origin": None}
         got = _Rows()
@@ -201,7 +240,14 @@ class LiveBoard:
                 continue
             msg["origin"] = ur.get("updateOrigin")
             for el in ur:
-                handle = D.HANDLERS.get(D.local_name(el.tag))
+                name = D.local_name(el.tag)
+                if name in EXTRAS:
+                    try:
+                        EXTRAS[name](self, el, us / 1e6)
+                    except (ValueError, TypeError, AttributeError):
+                        self.counts["unreadable"] += 1
+                    continue
+                handle = D.HANDLERS.get(name)
                 if handle is None:
                     continue
                 before = len(got.rows)
@@ -259,7 +305,40 @@ class LiveBoard:
             self.trains.popitem(last=False)
         return s
 
+    # ---- a day whose list was missed
+
+    def fill(self, day: date, runs: list[dict]) -> int:
+        """Add the timetable's trains that the feed has not named. The feed sends a day's list once,
+        in the night, and keeps it for about an hour, so what was missed can't be asked for again."""
+        t, n, num = self.last, 0, int(f"{day:%Y%m%d}")
+        have = {
+            r[0] for r in self.con.execute("SELECT rid FROM trains WHERE rid LIKE ?", (f"{num}%",))
+        }
+        for r in runs:
+            if r["rid"] in have:
+                continue
+            s = self._train(r["rid"])
+            if s["waiting"]:
+                continue  # the feed knows it, and not as a passenger train
+            s["kept"] = s["first"] = True
+            for _, tpl, arr, dep in r["stops"]:
+                self._put("firsts", r["rid"], tpl, arr, dep, t, r["toc"], num)
+            head = (r["rid"], t, r["toc"], r["headcode"], 0, None)
+            self._version(s, head, [(*x, 0) for x in r["stops"]])
+            self._put("filled", r["rid"])
+            self.filled.add(r["rid"])
+            n += 1
+        self.days.add(num)
+        self.con.execute("INSERT OR REPLACE INTO meta VALUES ('filled', ?)", (str(day),))
+        return n
+
+    def _heard(self, rid: str) -> None:
+        if rid in self.filled:
+            self.filled.discard(rid)
+            self.con.execute("DELETE FROM filled WHERE rid = ?", (rid,))
+
     def _schedule(self, r: dict, points: list[dict], t: float) -> None:
+        self._heard(r["rid"])
         if r["is_passenger"] and r["train_cat"] == "BR":
             self._bus(r, points, t)
         if (
@@ -321,6 +400,7 @@ class LiveBoard:
         if minute != self.minute:
             self.minute = minute
             self.con.execute("INSERT OR IGNORE INTO minutes VALUES (?)", (minute,))
+        self._heard(r["rid"])
         rid, tpl, ev, s = r["rid"], r["tpl"], r["event"], self._train(r["rid"])
         actual = _s(r.get("actual"))
         if actual is not None:
@@ -362,6 +442,43 @@ class LiveBoard:
                 "events", rid, tpl, arr, dep, ev, math.ceil(t), est, act, delayed, plat, removed
             )
 
+    # ---- messages, and how full a train is
+
+    def _note(self, el: etree._Element, t: float) -> None:
+        """A message about a line or a station. One that names no station takes the last one back."""
+        ident = el.get("id")
+        places = sorted({x.get("crs") for x in el if D.local_name(x.tag) == "Station" and x.get("crs")})  # fmt: skip
+        body = next((x for x in el if D.local_name(x.tag) == "Msg"), None)
+        text = _words(body)
+        self.con.execute("DELETE FROM notes WHERE id = ?", (ident,))
+        if not places or not text or el.get("suppress") == "true":
+            return
+        links = (x.get("href", "") for x in body.iter() if D.local_name(x.tag) == "a")
+        url = next((x for x in links if x.startswith(NOTE_LINKS)), None)
+        self._put("notes", ident, t, el.get("cat"), int(el.get("sev") or 0), text, url, " ".join(places))  # fmt: skip
+
+    def _load(self, el: etree._Element, t: float) -> None:
+        """How full each coach is, or the whole train, as it leaves a stop."""
+        rid, tpl = el.get("rid"), el.get("tpl")
+        got = [(x.get("coachNumber") or "", x.text) for x in el if D.local_name(x.tag) == "loading"]
+        part = next((x for x in el if D.local_name(x.tag) == "loadingPercentage"), None)
+        whole = el.get("loadingPercentage") or (part is not None and part.text)
+        got += [("", whole)] if whole else []
+        for coach, pct in got:
+            if pct and 0 <= int(pct) <= 100:
+                self.con.execute("INSERT OR REPLACE INTO loads VALUES (?,?,?,?,?)", (rid, tpl, coach, int(pct), t))  # fmt: skip
+
+    def _coaches(self, el: etree._Element, t: float) -> None:
+        rid = el.get("rid")
+        self.con.execute("DELETE FROM cars WHERE rid = ?", (rid,))
+        for x in el.iter():
+            if D.local_name(x.tag) == "coach" and x.get("coachNumber"):
+                kid = next((k for k in x if D.local_name(k.tag) == "toilet"), None)
+                kind = x.get("toilet") or (kid is not None and (kid.text or "Standard")) or "None"
+                works = kid is None or kid.get("status", "InService") == "InService"
+                has = int(works and kind not in ("None", "Unknown"))
+                self.con.execute("INSERT OR IGNORE INTO cars VALUES (?,?,?,?)", (rid, x.get("coachNumber"), x.get("coachClass"), has))  # fmt: skip
+
     def _link(self, r: dict, t: float) -> None:
         off = int(r["is_cancelled"] or r["is_deleted"])
         a, z, tpl = r["main_rid"], r["assoc_rid"], r["tiploc"]
@@ -377,15 +494,33 @@ class LiveBoard:
         last = today - timedelta(days=keep_days)
         rid, day, n = f"{last:%Y%m%d}", int(f"{last:%Y%m%d}"), 0
         for table, col in (("trains", "rid"), ("calls", "rid"), ("visits", "rid"), ("events", "rid"), ("whys", "rid"),
-                           ("coaches", "rid"), ("buses", "rid"), ("firsts", "rid"), ("reports", "rid"), ("once", "rid"), ("joins", "a"), ("turns", "a")):  # fmt: skip
+                           ("coaches", "rid"), ("buses", "rid"), ("firsts", "rid"), ("reports", "rid"), ("once", "rid"), ("filled", "rid"), ("loads", "rid"), ("cars", "rid"), ("joins", "a"), ("turns", "a")):  # fmt: skip
             n += self.con.execute(f"DELETE FROM {table} WHERE {col} < ?", (rid,)).rowcount
         for table in ("arrivals", "cancels"):
             n += self.con.execute(f"DELETE FROM {table} WHERE day < ?", (day,)).rowcount
         old = int(time.mktime(last.timetuple())) // 60
         self.con.execute("DELETE FROM minutes WHERE m < ?", (old,))
         self.days = {d for d in self.days if d >= day}
+        self.filled = {r for r in self.filled if r >= rid}
         self.trains.clear()
         return n
+
+
+EXTRAS = {"OW": LiveBoard._note, "formationLoading": LiveBoard._load, "serviceLoading": LiveBoard._load,
+          "scheduleFormations": LiveBoard._coaches}  # fmt: skip
+NOTE_LINKS = "https://www.nationalrail.co.uk/"
+
+
+def _words(el: etree._Element | None) -> str:
+    """The plain words of a message, one paragraph after another. Its markup is never used."""
+    if el is None:
+        return ""
+    for p in el.iter():
+        if D.local_name(p.tag) == "p" and p.getnext() is not None:
+            whole = "".join(p.itertext()).rstrip().endswith((".", "!", "?", ":"))
+            p.tail = f"{' ' if whole else '. '}{p.tail or ''}"
+    text = " ".join("".join(el.itertext()).split())
+    return text.replace(" .", ".")[:1000]
 
 
 def _s(us: int | None) -> int | None:

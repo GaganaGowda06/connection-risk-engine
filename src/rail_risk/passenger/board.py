@@ -10,12 +10,13 @@ Times are epoch seconds (UTC).
 import json
 import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import duckdb
 
 from rail_risk.ingest.pport_extract import train_pool_view
+from rail_risk.passenger.clock import LONDON
 
 STATION_REF = Path("data/interim/ref/tiploc_crs.parquet")
 TABLES = {
@@ -238,12 +239,36 @@ def build(
     return n
 
 
+TIMETABLE_AFTER_S = 45 * 60  # a day's list starts to come in about an hour after midnight
+QUIET_MIN = 15  # a silence this long in the night can have lost part of a day's list
+
+
+def missed_night(con: sqlite3.Connection, now: float) -> bool:
+    """Did a live board begin, or fall silent for a while, as today's list was coming in? A feed
+    that carries on from where it was fills the silence in, and then this is over."""
+    since = con.execute("SELECT v FROM meta WHERE k = 'since'").fetchone()
+    if since is None:
+        return False  # recorded days are whole
+    midnight = datetime.fromtimestamp(now, LONDON).replace(hour=0, minute=0, second=0, microsecond=0)  # fmt: skip
+    begin = midnight.timestamp() + TIMETABLE_AFTER_S
+    if float(since[0]) > begin:
+        return True
+    first = int(begin // 60)
+    end = min(int(now // 60), first + 195)  # until 4 in the morning
+    rows = con.execute("SELECT m FROM minutes WHERE m BETWEEN ? AND ? ORDER BY m", (first, end))
+    at = [first, *(r[0] for r in rows), end]
+    return any(b - a > QUIET_MIN for a, b in zip(at, at[1:], strict=False))
+
+
 class Board:
     """Read-only queries, each bounded by `now`."""
 
     def __init__(self, path: Path):
         self.con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        self.live = bool(
+            self.con.execute("SELECT 1 FROM sqlite_master WHERE name = 'filled'").fetchone()
+        )
 
     def _all(self, sql: str, args: tuple = ()) -> list[dict]:
         return [dict(r) for r in self.con.execute(sql, args)]
@@ -299,6 +324,7 @@ class Board:
             "AND seen = (SELECT max(seen) FROM calls WHERE rid = ? AND seen <= ?) ORDER BY seq",
             (rid, rid, now),
         )
+        filled = self.live and self.con.execute("SELECT 1 FROM filled WHERE rid = ?", (rid,)).fetchone()  # fmt: skip
         latest: dict[tuple, dict] = {}
         for e in self._all(
             "SELECT * FROM events WHERE rid = ? AND t <= ? ORDER BY t, rowid", (rid, now)
@@ -316,6 +342,7 @@ class Board:
         ).fetchone()
         for c in calls:
             c["coaches"] = cars.get(c["tpl"])
+            c["filled"] = bool(filled)
             for ev in ("arr", "dep"):
                 e = latest.get((c["tpl"], c["arr"], c["dep"], ev), {})
                 c[f"{ev}_actual"] = None if e.get("removed") else e.get("actual")

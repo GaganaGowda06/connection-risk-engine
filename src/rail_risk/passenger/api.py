@@ -37,8 +37,9 @@ from rail_risk.passenger import planner as P
 from rail_risk.passenger import push as N
 from rail_risk.passenger import tickets as T
 from rail_risk.passenger import timetable as TT
+from rail_risk.passenger import today as Y
 from rail_risk.passenger import turns as U
-from rail_risk.passenger.board import Board
+from rail_risk.passenger.board import Board, missed_night
 from rail_risk.passenger.clock import LONDON, Clock
 from rail_risk.passenger.score import Scorer
 from rail_risk.serving import artifacts as AR
@@ -67,7 +68,6 @@ LATER_S = 2 * 3600  # how far past the second train to look for the next ones
 MAX_LATER, MAX_SOONER = 3, 4
 SAFER_BY = 0.1  # suggest an earlier first train when it adds at least this much
 LOOK_BACK_S = 2 * 3600  # a train planned this long ago may still be about to leave
-TIMETABLE_AFTER_S = 45 * 60  # a day's timetable starts to come in about an hour after midnight
 OVERDUE_S = 300  # past its expected time by this much with no report, a train may have gone
 PER_MINUTE = int(
     os.environ.get("RAIL_REQUESTS_PER_MINUTE", "900")
@@ -75,7 +75,6 @@ PER_MINUTE = int(
 # station's wifi can put a hundred people behind one address
 OPERATED_BY = os.environ.get("RAIL_OPERATED_BY", "")  # who runs this site, for the privacy page
 CONTACT = os.environ.get("RAIL_CONTACT", "")  # where they can be written to
-QUIET_MIN = 15  # a silence this long in the night can have lost part of a day's timetable
 STATIC = Path(__file__).parent / "static"
 OPERATORS = {
     "AW": "Transport for Wales", "CC": "c2c", "CH": "Chiltern Railways", "CS": "Caledonian Sleeper",
@@ -279,28 +278,19 @@ def freshness(now: int) -> dict:
         "stale": stale,
         "stale_reason": reason if stale else None,
         "partial": partial(now),
+        "filled": filled(now),
     }
 
 
 def partial(now: int) -> bool:
-    """A live board that began after today's timetable came in the night knows only some trains."""
-    row = board().con.execute("SELECT v FROM meta WHERE k = 'since'").fetchone()
-    if row is None:
-        return False  # recorded days are whole
-    midnight = datetime.fromtimestamp(now, LONDON).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    begin = midnight.timestamp() + TIMETABLE_AFTER_S
-    return float(row[0]) > begin or quiet_night(int(begin // 60), now // 60)
+    """A live board that missed a part of the night's list knows only some of today's trains."""
+    return missed_night(board().con, now)
 
 
-def quiet_night(begin: int, now: int) -> bool:
-    """Was there a long silence while the day's timetable was coming in? A feed that carries on
-    from where it was fills the silence in, and then this is over."""
-    end = min(now, begin + 195)  # until 4 in the morning
-    rows = board().con.execute("SELECT m FROM minutes WHERE m BETWEEN ? AND ? ORDER BY m", (begin, end))  # fmt: skip
-    at = [begin, *(m for (m,) in rows), end]
-    return any(b - a > QUIET_MIN for a, b in zip(at, at[1:], strict=False))
+def filled(now: int) -> bool:
+    """Whether what was missed today has been put in from the timetable file."""
+    row = board().con.execute("SELECT v FROM meta WHERE k = 'filled'").fetchone()
+    return row is not None and row[0] == str(datetime.fromtimestamp(now, LONDON).date())
 
 
 def stop_state(call: dict, ev: str) -> dict:
@@ -325,6 +315,8 @@ def stop_state(call: dict, ev: str) -> dict:
         "late_min": late,
         "status": status,
         "platform": call[f"{ev}_plat"],
+        # from the timetable file, and the feed has said nothing about it
+        "timetable_only": bool(call.get("filled")),
     }
 
 
@@ -841,6 +833,7 @@ def trains(
     o, d = stations_asked(origin, dest)
     lo, _, _ = window(at, window_min, now)
     found = find_trains(o, d, at, window_min, now, limit)
+    full = Y.fullness(sys.modules[__name__], [t["rid"] for t, *_ in found], now)
     return {
         "from": {"crs": o, "name": b.station_name(o)},
         "to": {"crs": d, "name": b.station_name(d)} if d else None,
@@ -856,6 +849,7 @@ def trains(
                 "arrival": stop_state(z, "arr"),
                 "stops": sum(a["seq"] < c["seq"] < z["seq"] for c in t["calls"]),
                 "coaches": a["coaches"],
+                "full": full.get(t["rid"]),
                 "why": G.why(t),
                 "record": G.record(sys.modules[__name__], t, z),
             }
@@ -864,6 +858,7 @@ def trains(
         "buses": buses_out(o, d, lo, lo + window_min * 60, now),
         # a bus from here to somewhere else on the way may be part of the journey
         "mixed": bus_and_train(o, d, lo, lo + window_min * 60, now) if d else [],
+        "notes": Y.notes_for(sys.modules[__name__], now, [o, d], (o, d)) if d else [],
         "buses_elsewhere": len(b.buses(o, None, lo, lo + window_min * 60, now)) if d else 0,
         "freshness": freshness(now),
     }
@@ -901,7 +896,7 @@ def find_trains(
 def train(
     rid: str = UrlPath(pattern=RID), dest: str | None = Query(None, alias="to", pattern=CRS)
 ) -> dict:
-    now = clock().now()
+    now, me = clock().now(), sys.modules[__name__]
     t = known_train(rid, now)
     if t is None:
         raise HTTPException(404, "No such train is known at this time.")
@@ -928,6 +923,13 @@ def train(
         "warning": turn_out(t, now),
         "record": end and G.record(sys.modules[__name__], t, end, strip=True),
         "record_at": end and (end["name"] or end["tpl"]),
+        "loading": Y.coaches(me, rid, now),
+        "notes": Y.notes_for(
+            me,
+            now,
+            [c["crs"] for c in t["calls"] if c["dep_actual"] is None],
+            (dest and dest.upper(),),
+        ),
         "freshness": freshness(now),
     }
 
@@ -1800,8 +1802,9 @@ def scorecard() -> dict:
     return card
 
 
-last_trains = G.add(app, sys.modules[__name__])
 N.add(app, sys.modules[__name__])
+Y.add(app, sys.modules[__name__])
+last_trains = G.add(app, sys.modules[__name__])
 
 # last, so that it never hides an /api path
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="site")

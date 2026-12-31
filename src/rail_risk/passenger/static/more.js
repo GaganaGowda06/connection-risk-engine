@@ -163,7 +163,7 @@ export async function lastPage(q) {
     document.title = `Last trains, ${d.from.name} to ${d.to.name}`;
     const top = [h("h1", {}, `${d.from.name} to ${d.to.name}`), routeTabs(d, "last")];
     // naming a last train from an incomplete list could leave somebody stranded
-    if (d.freshness.partial) return [...top, h("section", { class: "card" }, h("h2", {}, "We can't say which train is last today"), h("p", {}, "Our list of today's trains is incomplete. Ask station staff, or look at ", h("a", { href: "https://www.nationalrail.co.uk/", target: "_blank", rel: "noopener noreferrer" }, "National Rail"), "."))];
+    if (d.freshness.partial && !d.freshness.filled) return [...top, h("section", { class: "card" }, h("h2", {}, "We can't say which train is last today"), h("p", {}, "Our list of today's trains is incomplete. Ask station staff, or look at ", h("a", { href: "https://www.nationalrail.co.uk/", target: "_blank", rel: "noopener noreferrer" }, "National Rail"), "."))];
     if (!d.last.length) return [...top, h("p", {}, "We can't find a later way there today, direct or with one change. Ask station staff.")];
     const [end, before] = d.last;
     const row = (x) => h("li", {}, h("a", { href: offerLink(x, d.from.crs, d.to.crs) }, h("b", {}, timeOf(x.departure), ` to ${hm(best(x.arrival))}`),
@@ -191,7 +191,7 @@ export async function boardPage(q) {
     return main.replaceChildren(h("h1", {}, "Station boards"), h("p", { class: "soft" }, "Every departure and arrival at any station in Great Britain."), form);
   }
   const at = q.get("at");
-  await live(() => get("board", { station: code, kind, at }), (d) => {
+  await live(async () => { const [b, n] = await Promise.all([get("board", { station: code, kind, at }), at ? null : maybe(get("disruption", { station: code }))]); return { ...b, notes: n?.notes }; }, (d) => {
     const dep = kind === "dep";
     document.title = `${d.station.name} ${dep ? "departures" : "arrivals"}`;
     store.set("station", d.station);
@@ -199,6 +199,7 @@ export async function boardPage(q) {
     const next = d.trains.length >= 25 && d.trains.at(-1).stop.planned;
     return [h("h1", {}, d.station.name), { keep: form },
       h("nav", { class: "views", "aria-label": "Board" }, h("a", { href: to(code, "dep"), "aria-current": dep && "page" }, "Departures"), h("a", { href: to(code, "arr"), "aria-current": !dep && "page" }, "Arrivals")),
+      noteCards(d.notes, "At this station now"),
       at && h("p", { class: "soft" }, `From ${hm(d.searched_from)}. `, h("a", { href: to(code) }, "Back to now")),
       d.trains.length ? h("ul", { class: "wall" }, d.trains.map((t) => {
         const off = t.stop.status === "cancelled";
@@ -214,21 +215,102 @@ export async function boardPage(q) {
 
 // ---- trouble across the network
 
+// ---- messages about lines and stations
+
+const KINDS = { line: "On the line", lift: "Lifts and access", station: "At the station" };
+export function noteCards(notes, title = "Right now") {
+  if (!notes?.length) return null;
+  const one = (n) => h("li", {}, h("b", { class: n.severe ? "stop" : n.kind === "line" ? "care" : "" }, n.at?.length ? `${KINDS[n.kind]}: ${n.at.join(", ")}` : KINDS[n.kind]),
+    h("span", {}, n.text), h("span", { class: "small soft" }, `Said at ${dated(hm(n.said), new Date(n.said))}. `, n.url && h("a", { href: n.url, target: "_blank", rel: "noopener noreferrer" }, "More on National Rail")));
+  const [main_, rest] = [notes.slice(0, 2), notes.slice(2)];
+  return h("section", { class: "card notes" }, h("h2", {}, title), h("ul", {}, main_.map(one)),
+    rest.length > 0 && h("details", {}, h("summary", {}, `${rest.length} more ${rest.length === 1 ? "message" : "messages"}`), h("ul", {}, rest.map(one))));
+}
+
+// ---- how full each coach is
+
+export function coachCard(x) {
+  if (!x) return null;
+  const level = (n) => (n >= 80 ? "very" : n >= 50 ? "slow" : "fine");
+  const bar = (n) => { const i = h("i", { class: level(n) }); i.style.height = `${Math.max(4, n)}%`; return i; };
+  return h("section", { class: "card" }, h("h2", {}, "How full it is"),
+    h("p", {}, h("b", {}, `${x.full}% full`), x.at && ` leaving ${x.at}`, x.quietest && [". ", h("b", { class: "go" }, `Coach ${x.quietest} has the most room`)], "."),
+    x.coaches.length > 0 && h("ul", { class: "cars", "aria-label": "Each coach" }, x.coaches.map((c) => h("li", { class: c.coach === x.quietest && "best" }, h("span", { class: "tank", "aria-hidden": "true" }, bar(c.full)), h("b", {}, c.coach), h("span", { class: "small" }, `${c.full}%`), c.first && h("span", { class: "small soft" }, "First"), c.toilet && h("span", { class: "small soft" }, "Toilet")))),
+    h("p", { class: "small soft" }, `From the train company at ${hm(x.said)}. It changes at each stop.`));
+}
+
+// ---- where the train is
+
+let zoomed = true;
+export async function mapPage(q) {
+  const rid = q.get("rid") || "";
+  places ||= (await get("places").catch(() => ({ places: [] }))).places;
+  await live(() => get(`where/${encodeURIComponent(rid)}`), (d) => {
+    document.title = `Map, ${d.title}`;
+    return [h("p", { class: "back" }, h("a", { href: `#/train/${rid}?${new URLSearchParams(["from", "to"].filter((k) => q.get(k)).map((k) => [k, q.get(k)]))}` }, "Back to the train")),
+      h("h1", {}, d.title), h("p", { class: "soft" }, d.operator), h("section", { class: "card says" }, h("p", { class: "big" }, h("b", {}, d.words))),
+      drawMap(d),
+      h("div", { class: "actions btns" }, h("button", { type: "button", class: "quiet", onclick: () => { zoomed = !zoomed; wakeNow(); } }, zoomed ? "Show the whole route" : "Zoom in on the train")),
+      h("p", { class: "small soft" }, "Between reports we work out where it is from its times, along a straight line between stations. Faint dots are other stations.")];
+  });
+}
+
+function drawMap(d) {
+  const NS = "http://www.w3.org/2000/svg";
+  const s = (tag, attrs, ...kids) => { const el = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); el.append(...kids); return el; };
+  const W = 640, H = 560, PAD = 60;
+  // a degree of longitude is shorter than one of latitude this far north
+  const k = Math.cos((d.at[0] * Math.PI) / 180);
+  const flat = ([lat, lon]) => [lon * k, -lat];
+  const here = flat(d.at);
+  const next = d.stops.find((x) => !x.done);
+  const near = zoomed ? [here, flat((next || d.stops.at(-1)).place), ...(d.stops.filter((x) => x.done).slice(-1).map((x) => flat(x.place)))] : d.track.map(flat);
+  const xs = near.map((p) => p[0]), ys = near.map((p) => p[1]);
+  const span = Math.max(Math.max(...xs) - Math.min(...xs), (Math.max(...ys) - Math.min(...ys)) * (W / H), 0.12);
+  const [cx, cy] = [(Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2];
+  const z = (W - 2 * PAD) / span;
+  const at = (p) => { const [x, y] = flat(p); return [W / 2 + (x - cx) * z, H / 2 + (y - cy) * z]; };
+  const seen = ([x, y]) => x > -20 && x < W + 20 && y > -20 && y < H + 20;
+  const mine = new Set(d.stops.map((x) => x.crs));
+  const line = (ps, cls) => s("polyline", { class: cls, points: ps.map((p) => at(p).map((n) => n.toFixed(1)).join(",")).join(" ") });
+  const el = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "map", role: "img", "aria-label": `Map. ${d.words}` });
+  for (const [crs, , lat, lon] of places) { const p = at([lat, lon]); if (!mine.has(crs) && seen(p)) el.append(s("circle", { class: "other", cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: 2.5 })); }
+  el.append(line(d.track, "way"));
+  const taken = [];
+  const free = (b) => taken.every((t) => b[0] > t[2] || b[2] < t[0] || b[1] > t[3] || b[3] < t[1]);
+  const [tx, ty] = at(d.at);
+  taken.push([tx - 16, ty - 16, tx + 16, ty + 16]);
+  const order = [...d.stops.slice(0, 1), ...d.stops.slice(-1), ...(next ? [next] : []), ...d.stops];
+  for (const x of d.stops) { const [a, b] = at(x.place); if (seen([a, b])) el.append(s("circle", { class: x.done ? "stop done" : "stop", cx: a.toFixed(1), cy: b.toFixed(1), r: 6 })); }
+  for (const x of new Set(order)) {
+    const [a, b] = at(x.place);
+    if (!seen([a, b])) continue;
+    const text = `${x.name} ${hm(x.time)}`, w = text.length * 9.2;
+    const spot = [[a + 12, "start", a + 12], [a - 12, "end", a - 12 - w]].flatMap(([tx2, anchor, left]) => [6, 26, -14].map((dy) => ({ x: tx2, y: b + dy, anchor, box: [left, b + dy - 15, left + w, b + dy + 4] }))).find((p) => p.box[0] > 0 && p.box[2] < W && p.box[1] > 0 && p.box[3] < H && free(p.box));
+    if (!spot) continue;
+    taken.push(spot.box);
+    el.append(s("text", { x: spot.x.toFixed(1), y: spot.y.toFixed(1), "text-anchor": spot.anchor }, text));
+  }
+  el.append(s("circle", { class: "halo", cx: tx.toFixed(1), cy: ty.toFixed(1), r: 18 }), s("circle", { class: "train", cx: tx.toFixed(1), cy: ty.toFixed(1), r: 10 }));
+  return el;
+}
+
 export async function networkPage() {
-  await live(() => get("network"), (d) => {
+  await live(async () => ({ ...(await get("network")), notes: (await maybe(get("disruption")))?.notes }), (d) => {
+    const said = noteCards(d.notes, "Problems being reported");
     document.title = "Trains across the country";
     const pc = (n, of) => `${((100 * n) / (of || 1)).toFixed(n / (of || 1) < 0.1 ? 1 : 0)}%`;
     const bad = (x) => (x.cancelled + x.late) / x.trains;
     // the trains that reach us part way through a day are mostly the late and cancelled ones
-    if (d.freshness.partial) return [h("h1", {}, "Across the country now"), h("section", { class: "card" }, h("p", {}, "Our list of today's trains is incomplete, so we can't say how many are late or cancelled."))];
+    if (d.freshness.partial) return [h("h1", {}, "Across the country now"), said, h("section", { class: "card" }, h("p", {}, "Our list of today's trains is incomplete, so we can't say how many are late or cancelled. The full list comes in overnight."))];
     const big = d.companies.filter((x) => x.trains >= 10);
     const row = (x) => {
       const bar = h("span", { class: "stack", "aria-hidden": "true" }, [["fine", x.trains - x.late - x.cancelled], ["slow", x.late - x.very_late], ["very", x.very_late], ["gone", x.cancelled]].map(([k, v]) => { const i = h("i", { class: k }); i.style.width = `${(100 * v) / x.trains}%`; return i; }));
       return h("li", {}, h("b", {}, x.operator), bar, h("span", { class: `small ${bad(x) >= 0.25 ? "late" : "soft"}` }, x.cancelled ? `${x.cancelled} cancelled, ` : "", `${x.late} of ${x.trains} late`));
     };
     // a share of a handful of trains says nothing, as on Christmas Day or at three in the morning
-    if (d.trains < 20) return [h("h1", {}, "Across the country now"), h("section", { class: "card" }, h("p", {}, d.trains === 0 ? "No trains are due to stop in the last hour or the next." : `Very few trains are running: ${d.trains} with a stop in the last hour or the next. ${d.late} ${d.late === 1 ? "is" : "are"} 5 or more minutes late and ${d.cancelled} cancelled.`), h("p", { class: "small soft" }, "This is usual in the middle of the night and on Christmas Day."))];
-    return [h("h1", {}, "Across the country now"),
+    if (d.trains < 20) return [h("h1", {}, "Across the country now"), said, h("section", { class: "card" }, h("p", {}, d.trains === 0 ? "No trains are due to stop in the last hour or the next." : `Very few trains are running: ${d.trains} with a stop in the last hour or the next. ${d.late} ${d.late === 1 ? "is" : "are"} 5 or more minutes late and ${d.cancelled} cancelled.`), h("p", { class: "small soft" }, "This is usual in the middle of the night and on Christmas Day."))];
+    return [h("h1", {}, "Across the country now"), said,
       h("section", { class: "card" }, h("dl", { class: "gap first" },
         h("div", {}, h("dt", {}, "Cancelled"), h("dd", {}, pc(d.cancelled, d.trains))), h("div", {}, h("dt", {}, "5 or more late"), h("dd", {}, pc(d.late, d.trains))), h("div", {}, h("dt", {}, "15 or more late"), h("dd", {}, pc(d.very_late, d.trains)))),
         h("p", { class: "small soft" }, h("br"), `Of ${d.trains.toLocaleString("en-GB")} trains with a stop in the last hour or the next. A train cancelled for part of its journey counts as cancelled.`)),
@@ -267,7 +349,7 @@ export async function savedPage() {
     r.length > 0 && [h("h2", {}, "Recent searches"), h("ul", { class: "links" }, r.map((x) => h("li", {}, h("a", { href: link("search", x) }, `${x.from.name} to ${x.to.name}`))))],
     installCard(),
     h("p", { class: "small soft" }, "This is kept on this device and nowhere else. There's no account. Alerts for a journey are the one exception, and only until you arrive."),
-    h("p", { class: "small" }, "Clearing removes your saved journeys, searches, station, railcard and demo tickets from this device, and turns alerts off. It can't be undone."),
+    h("p", { class: "small" }, "Clearing removes your saved journeys, searches, station, railcard and tickets from this device, and turns alerts off. It can't be undone."),
     h("button", { type: "button", class: "plain", onclick: async (e) => {
       const b = e.currentTarget;
       if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Press again to clear everything"; return; }

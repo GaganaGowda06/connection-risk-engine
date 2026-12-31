@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from rail_risk.ingest.mct import parse_msn_header
+from rail_risk.passenger.clock import LONDON
 
 TIMETABLE = Path("data/interim/passenger/timetable.sqlite")
 AHEAD_DAYS = 84  # twelve weeks, the usual time ahead that the timetable is settled for
@@ -32,6 +33,11 @@ LINKS = {
 }  # ways between two stations that are not trains; a transfer names no one way  # fmt: skip
 DAY = 1440
 WORTH_IT = 10  # minutes a second change has to save
+
+
+def _rid(uid: str, on: date) -> str:
+    """The day and the timetable's own number, whose first letter becomes its character code."""
+    return f"{on:%Y%m%d}{ord(uid[0]):02d}{uid[1:]}"
 
 
 def _minute(raw: bytes) -> int | None:
@@ -58,10 +64,12 @@ def build(source: Path, dest: Path = TIMETABLE, start: date | None = None) -> di
         names = {n[-3:]: n for n in z.namelist()}
         msn = z.read(names["MSN"])
         made = parse_msn_header(msn)["generated_date"]
-        places = {}
+        places, named = {}, []
         for line in msn.decode("latin-1").splitlines():
             if line[:1] == "A" and "FILE-SPEC" not in line and line[49:52].strip():
                 places[line[36:43].strip().encode()] = line[49:52]
+                name = line[5:31].strip().removesuffix(" EL").title()
+                named.append((line[36:43].strip(), line[49:52], name))
         start = max(start or date.today(), date.fromisoformat(made))
         end = start + timedelta(days=AHEAD_DAYS)
         lo, hi = f"{start - timedelta(days=1):%y%m%d}".encode(), f"{end:%y%m%d}".encode()
@@ -72,11 +80,13 @@ def build(source: Path, dest: Path = TIMETABLE, start: date | None = None) -> di
         con.executescript(
             "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;"
             "CREATE TABLE services (id INTEGER PRIMARY KEY, uid TEXT, lo TEXT, hi TEXT, days TEXT, stp TEXT, toc TEXT, bus INT, hc TEXT);"
-            "CREATE TABLE calls (crs TEXT, id INT, seq INT, arr INT, dep INT, plat TEXT);"
+            "CREATE TABLE calls (crs TEXT, id INT, seq INT, arr INT, dep INT, plat TEXT, tpl TEXT);"
             "CREATE TABLE links (a TEXT, b TEXT, how TEXT, minutes INT, lo INT, hi INT, days TEXT);"
             "CREATE TABLE hubs (crs TEXT PRIMARY KEY);"
+            "CREATE TABLE places (tpl TEXT PRIMARY KEY, crs TEXT, name TEXT);"
             "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);"
         )
+        con.executemany("INSERT OR IGNORE INTO places VALUES (?,?,?)", named)
         if "ALF" in names:
             con.executemany(
                 "INSERT INTO links VALUES (?,?,?,?,?,?,?)", _links(z.read(names["ALF"]))
@@ -85,7 +95,7 @@ def build(source: Path, dest: Path = TIMETABLE, start: date | None = None) -> di
 
         def flush() -> None:
             con.executemany("INSERT INTO services VALUES (?,?,?,?,?,?,?,?,?)", services)
-            con.executemany("INSERT INTO calls VALUES (?,?,?,?,?,?)", calls)
+            con.executemany("INSERT INTO calls VALUES (?,?,?,?,?,?,?)", calls)
             services.clear()
             calls.clear()
 
@@ -109,7 +119,8 @@ def build(source: Path, dest: Path = TIMETABLE, start: date | None = None) -> di
                     arr = _minute(line[25:29]) if kind == b"LI" else _minute(line[15:19]) if kind == b"LT" else None  # fmt: skip
                     dep = _minute(line[29:33]) if kind == b"LI" else _minute(line[15:19]) if kind == b"LO" else None  # fmt: skip
                     seq += 1
-                    crs = places.get(line[2:9].strip())
+                    tpl = line[2:9].strip()
+                    crs = places.get(tpl)
                     if crs is None or (arr is None and dep is None):
                         continue
                     # after midnight the clock starts again, and the journey does not
@@ -120,7 +131,9 @@ def build(source: Path, dest: Path = TIMETABLE, start: date | None = None) -> di
                         dep += DAY * ((last - dep + DAY - 1) // DAY) if dep < last else 0
                         last = dep
                     plat = line[33:36] if kind == b"LI" else line[19:22]
-                    calls.append((crs, sid, seq, arr, dep, plat.decode().strip() or None))
+                    calls.append(
+                        (crs, sid, seq, arr, dep, plat.decode().strip() or None, tpl.decode())
+                    )
                 if len(calls) >= 200_000:
                     flush()
         flush()
@@ -146,6 +159,59 @@ class Timetable:
 
     def covers(self, on: date) -> bool:
         return self.meta["first"] <= str(on) <= self.meta["last"]
+
+    def places(self) -> list[tuple[str, str, str]]:
+        """(place code, station code, name) for every station in the file."""
+        if not self.con.execute("SELECT 1 FROM sqlite_master WHERE name = 'places'").fetchone():
+            return []  # a file from before they were kept
+        return [tuple(r) for r in self.con.execute("SELECT tpl, crs, name FROM places")]
+
+    def runs(self, on: date) -> list[dict]:
+        """Every train that sets off on the day, under the id the live feed gives it: the day and
+        the timetable's own number, whose first letter becomes its character code."""
+        if not any(c[1] == "tpl" for c in self.con.execute("PRAGMA table_info(calls)")):
+            return []  # a file from before places were kept
+        key, wd = f"{on:%y%m%d}", on.weekday() + 1
+        best: dict[str, tuple] = {}
+        for i, uid, stp, toc, bus, hc in self.con.execute(
+            "SELECT id, uid, stp, toc, bus, hc FROM services WHERE lo <= ? AND hi >= ? AND substr(days, ?, 1) = '1'",
+            (key, key, wd),
+        ):
+            if uid not in best or stp < best[uid][1]:
+                best[uid] = (i, stp, toc, bus, hc)
+        midnight = datetime(on.year, on.month, on.day)
+
+        def at(m: int | None) -> int | None:
+            return (
+                None
+                if m is None
+                else int((midnight + timedelta(minutes=m)).replace(tzinfo=LONDON).timestamp())
+            )
+
+        out = []
+        for uid, (i, stp, toc, bus, hc) in best.items():
+            if stp == "C" or bus or not toc:
+                continue
+            calls = self.con.execute(
+                "SELECT seq, tpl, arr, dep FROM calls WHERE id = ? ORDER BY seq", (i,)
+            )
+            stops = [(seq, tpl, at(a), at(d)) for seq, tpl, a, d in calls]
+            if len(stops) > 1:
+                out.append(
+                    {
+                        "rid": _rid(uid, on),
+                        "toc": toc,
+                        "headcode": hc,
+                        "stops": stops,
+                    }
+                )
+        return out
+
+    def rid(self, key: tuple, on: date) -> str | None:
+        """The live feed's id for the train of one part of a journey on a day."""
+        i, back = key
+        row = self.con.execute("SELECT uid FROM services WHERE id = ?", (i,)).fetchone()
+        return row and _rid(row[0], on - timedelta(days=back))
 
     def _calls(self, crs: str, on: date) -> list[tuple]:
         if (crs, on) not in self._kept:

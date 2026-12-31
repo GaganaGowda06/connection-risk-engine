@@ -1,11 +1,11 @@
-// Demo tickets: booked like any other but without paying, kept in this browser, and tied to their
+// Tickets: booked like any other but without paying, kept in this browser, and tied to their
 // trains, so that a ticket says where its train is, what to do when it goes wrong and what is owed.
 import { Problem, aheadLink, arriving, best, callRow, claimCard, dayName, followLink, get, go, h, hm, live, looking, main, maybe, mins, nowMs, percent, platform, reason, say, stateOf, stationField, store, timeOf, wakeNow } from "./app.js";
 import { trackRecord } from "./more.js";
 import { CARDS, cardOff, cardStop, voucherOff } from "./money.js";
 
 const REFUND = "https://www.nationalrail.co.uk/help-and-assistance/compensation-and-refunds/";
-const NOT_REAL = "Demo ticket. You can't travel with it, and no money was taken.";
+const NOT_REAL = "Not valid for travel. No money was taken.";
 const KINDS = { advance: ["Advance", "For the booked train only"], offpeak: ["Off-Peak", "Any train outside the busy times"], anytime: ["Anytime", "Any train that day"] };
 const SEATS = { any: ["Any seat"], window: ["Window"], aisle: ["Aisle"], none: ["No seat needed"] };
 const EXTRAS = { forward: "Facing forward", table: "At a table", quiet: "Quiet coach", power: "Power socket", toilet: "Near a toilet", luggage: "Near the luggage rack" };
@@ -249,11 +249,11 @@ function bill(full, card, code, who) {
 }
 const billRows = (m) => {
   const line = (k, v, c) => h("div", { class: c }, h("span", {}, k), h("span", {}, v));
-  return [m.stop && h("p", { class: "care small" }, m.stop), m.off > 0 && line(CARDS[m.card].name, `-${pounds(m.off)}`), m.less > 0 && line(`Voucher ${m.code}`, `-${pounds(m.less)}`), (m.off > 0 || m.less > 0) && line("Demo price", pounds(m.pay), "total"), m.card && !m.stop && CARDS[m.card].note && h("p", { class: "small soft" }, CARDS[m.card].note)].filter(Boolean);
+  return [m.stop && h("p", { class: "care small" }, m.stop), m.off > 0 && line(CARDS[m.card].name, `-${pounds(m.off)}`), m.less > 0 && line(`Voucher ${m.code}`, `-${pounds(m.less)}`), (m.off > 0 || m.less > 0) && line("Total", pounds(m.pay), "total"), m.card && !m.stop && CARDS[m.card].note && h("p", { class: "small soft" }, CARDS[m.card].note)].filter(Boolean);
 };
 
 export async function bookPage(q) {
-  document.title = "Book a demo ticket";
+  document.title = "Book a ticket";
   const at = location.hash;
   show(h("h1", {}, "Choose your ticket"), h("p", { class: "soft" }, "Getting this train…"));
   let j = null;
@@ -270,9 +270,9 @@ export async function bookPage(q) {
   const on = h("input", { id: "backday", type: "date", min: dayOf(j.arr), max: last, value: d.trip === "return" ? d.back.open.from : dayOf(j.arr) });
   const card = h("select", { id: "card" }, h("option", { value: "" }, "No railcard"), Object.entries(CARDS).map(([k, c]) => h("option", { value: k }, c.name)));
   card.value = (d.at ? d.card : store.get("railcard")) || "";
-  const code = h("input", { id: "code", type: "text", autocomplete: "off", spellcheck: "false", maxlength: "12", placeholder: "Try DEMO10", value: d.code || "" });
+  const code = h("input", { id: "code", type: "text", autocomplete: "off", spellcheck: "false", maxlength: "12", placeholder: "Like SAVE10", value: d.code || "" });
   const sum = h("div", { class: "sum", "aria-live": "polite" });
-  const extras = h("div", { class: "extras", hidden: d.seat?.place === "none" }, h("p", { class: "small" }, "Anything else? Choose as many as you like."), h("div", { class: "picks" }, Object.entries(EXTRAS).map(([k, name]) => h("label", { class: "kind" }, h("input", { type: "checkbox", name: "extra", value: k, checked: !!d.seat?.extras.includes(k) }), h("span", {}, name)))), h("p", { class: "small soft" }, "You'll get a made-up seat number. No seat is really held, and on some real trains you can't book one."));
+  const extras = h("div", { class: "extras", hidden: d.seat?.place === "none" }, h("p", { class: "small" }, "Anything else? Choose as many as you like."), h("div", { class: "picks" }, Object.entries(EXTRAS).map(([k, name]) => h("label", { class: "kind" }, h("input", { type: "checkbox", name: "extra", value: k, checked: !!d.seat?.extras.includes(k) }), h("span", {}, name)))), h("p", { class: "small soft" }, "We'll give you a seat number that fits. No seat is held with the train company."));
   const oneDay = h("div", {}, field("backday", "Day you come back", on), h("p", { class: "small soft" }, "Take any train that day. You choose which one later, on your ticket."));
   const anyDay = h("p", { class: "small soft" }, `Come back any day until ${day(last)}. You choose the train later, on your ticket.`);
   const trip = () => form.elements.trip.value;
@@ -296,7 +296,7 @@ export async function bookPage(q) {
     wrong.textContent = "";
     if (!paidNow()) { wrong.textContent = "Type a price like 50 or 49.50, up to 2000."; return price.focus(); }
     const m = money();
-    if (m.badCode) { wrong.textContent = "We don't know that voucher code. Try DEMO10, or leave it empty."; return code.focus(); }
+    if (m.badCode) { wrong.textContent = "We don't know that voucher code. Check it, or leave it empty."; return code.focus(); }
     const t = trip();
     if (t === "return" && !(on.value >= on.min && on.value <= last)) { wrong.textContent = `Choose a day from ${day(on.min)} to ${day(last)}.`; return on.focus(); }
     const open = t === "single" ? null : t === "return" ? { from: on.value, until: on.value } : { from: dayOf(j.arr), until: last };
@@ -310,7 +310,7 @@ export async function bookPage(q) {
   j.legs.some((x) => !x.how && !x.bus) && h("fieldset", { class: "seats" }, h("legend", {}, "Seat"), h("div", { class: "picks" }, Object.entries(SEATS).map(([k, [a]]) => radio("place", k, a, null, (d.seat?.place || "any") === k))), extras),
   h("div", { class: "pair" }, field("adults", "Adults", adults), field("children", "Children (5 to 15)", children)),
   field("card", "Railcard", card), field("code", "Voucher code (optional)", code),
-  field("price", "Price before discounts, in pounds", price), h("p", { class: "small soft" }, "We don't have real fares, so this is a made-up price. Change it to anything. It's used to work out refunds."), sum, wrong,
+  field("price", "Price before discounts, in pounds", price), h("p", { class: "small soft" }, "Type the price you'd expect to pay. We don't have the train companies' fares. It's used to work out refunds."), sum, wrong,
   h("button", { type: "submit" }, "Continue"));
   show(h("h1", {}, "Choose your ticket"), summary(j), form);
   settle();
@@ -342,22 +342,22 @@ export function checkPage() {
   const row = (k, v) => h("div", {}, h("dt", {}, k), h("dd", {}, v));
   show(h("h1", {}, "Check your booking"), summary(j, back && "Going out"), back && openCard(back),
     notes.length > 0 && [h("h2", {}, "Before you book"), notes.map(([tone, head, text]) => says({ tone, head, text }))],
-    h("section", { class: "card" }, h("dl", { class: "facts" }, row("Ticket", `${KINDS[d.kind][0]} ${d.trip === "open" ? "open return" : d.trip}`), row("Valid on", KINDS[d.kind][1]), row("Class", d.cls === "first" ? "First" : "Standard"), d.seat && row("Seat", seatWords(d.seat)), row("Travelling", people(d)), d.bill.off > 0 && row("Railcard", `${CARDS[d.bill.card].name}, -${pounds(d.bill.off)}`), d.bill.less > 0 && row("Voucher", `${d.bill.code}, -${pounds(d.bill.less)}`), row("Demo price", pounds(d.bill.pay)), row("To pay", "Nothing"))),
-    h("div", { class: "actions btns" }, h("button", { type: "button", onclick: book }, "Confirm demo booking"), h("a", { class: "button quiet", href: d.at }, "Change something")),
-    h("p", { class: "small soft" }, "There's no payment step. This isn't a real ticket, so you can't travel with it."));
+    h("section", { class: "card" }, h("dl", { class: "facts" }, row("Ticket", `${KINDS[d.kind][0]} ${d.trip === "open" ? "open return" : d.trip}`), row("Valid on", KINDS[d.kind][1]), row("Class", d.cls === "first" ? "First" : "Standard"), d.seat && row("Seat", seatWords(d.seat)), row("Travelling", people(d)), d.bill.off > 0 && row("Railcard", `${CARDS[d.bill.card].name}, -${pounds(d.bill.off)}`), d.bill.less > 0 && row("Voucher", `${d.bill.code}, -${pounds(d.bill.less)}`), row("Total", pounds(d.bill.pay)), row("To pay", "Nothing"))),
+    h("div", { class: "actions btns" }, h("button", { type: "button", onclick: book }, "Confirm booking"), h("a", { class: "button quiet", href: d.at }, "Change something")),
+    h("p", { class: "small soft" }, "There's nothing to pay, and this ticket isn't valid for travel."));
 }
 
 // ---- the ticket
 
-// a pattern to look at, with DEMO across it. It holds nothing a ticket gate or scanner could read.
+// a pattern to look at, with NOT VALID across it. It holds nothing a ticket gate or scanner could read.
 function pattern(id) {
-  const el = h("canvas", { class: "code", width: "168", height: "168", role: "img", "aria-label": "Demo code, not a real ticket" });
+  const el = h("canvas", { class: "code", width: "168", height: "168", role: "img", "aria-label": "Not valid for travel" });
   const g = el.getContext("2d");
   if (!g) return el;
   let s = [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
   g.fillStyle = "#fff"; g.fillRect(0, 0, 168, 168); g.fillStyle = "#12262b";
   for (let y = 0; y < 19; y += 1) for (let x = 0; x < 19; x += 1) { s = (Math.imul(s, 1103515245) + 12345) >>> 0; if ((s >>> 16) & 1) g.fillRect(8 + x * 8, 8 + y * 8, 8, 8); }
-  g.fillStyle = "#fff"; g.fillRect(0, 62, 168, 44); g.fillStyle = "#b3261e"; g.font = "800 38px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("DEMO", 84, 85);
+  g.fillStyle = "#fff"; g.fillRect(0, 62, 168, 44); g.fillStyle = "#b3261e"; g.font = "800 27px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("NOT VALID", 84, 85);
   return el;
 }
 
@@ -366,7 +366,7 @@ function stub(t, x, full) {
   const end = z && !z.cancelled && best(z.arrival);
   const shift = (was, now) => (now && hm(now) !== hm(was) ? [h("b", { class: "was" }, hm(was)), " ", h("b", { class: "late" }, hm(now))] : h("b", {}, hm(was)));
   return h("div", { class: "stub" },
-    h("div", { class: "stubtop" }, h("span", {}, "Demo ticket"), h("span", {}, `${KINDS[t.kind][0]} ${tripWords(t)}${t.part === "out" ? ", going out" : t.part === "back" ? ", coming back" : ""}`)),
+    h("div", { class: "stubtop" }, h("span", {}, "Not valid for travel"), h("span", {}, `${KINDS[t.kind][0]} ${tripWords(t)}${t.part === "out" ? ", going out" : t.part === "back" ? ", coming back" : ""}`)),
     !t.dep ? h("div", { class: "ends" }, h("div", {}, h("b", {}, "Back"), h("span", {}, t.from.name)), h("div", {}, h("b", {}, "\u00a0"), h("span", {}, t.to.name)))
       : h("div", { class: "ends" }, h("div", {}, shift(t.dep, a && !a.cancelled && best(a.departure)), h("span", {}, t.from.name)), h("div", {}, shift(t.arr, end), h("span", {}, t.to.name))),
     full && h("div", { class: "codebox" }, pattern(t.id), h("div", {}, h("b", {}, people(t)), h("span", {}, t.cls === "first" ? "First class" : "Standard class"), h("span", {}, KINDS[t.kind][1]), rides(t).some((x) => x.number) && h("span", {}, "Train ", h("b", {}, rides(t).map((x) => x.number).filter(Boolean).join(", then "))), t.seat && !t.first && h("span", {}, seatWords(t.seat)), t.card && h("span", {}, `With ${CARDS[t.card].name}`), h("span", {}, "Booking ", h("b", {}, t.ref)))),
@@ -417,7 +417,7 @@ async function shareTrip(t, legs, b) {
   } catch (e) { if (e.name !== "AbortError") b.textContent = "Your browser won't share this"; }
 }
 
-const seatLine = (seat) => seat && h("p", {}, h("b", {}, seat), h("span", { class: "small soft" }, " (demo seat)"));
+const seatLine = (seat) => seat && h("p", {}, h("b", {}, seat));
 
 function legCard(x, i, all, seat) {
   const seen = x.stops.findLastIndex((s) => s.arrival?.actual || s.departure?.actual);
@@ -453,7 +453,7 @@ export async function ticketPage(q) {
     const other = tickets().find((x) => x.ref === t.ref && x.id !== t.id);
     const chance = w?.plan.chance_of_making_it;
     const share = h("button", { type: "button", class: "plain", onclick: () => shareTrip(t, legs, share) }, "Share my arrival time");
-    return [q.get("new") && !t.first && h("div", { class: "booked", role: "status" }, h("b", {}, "You're booked"), h("span", {}, "Your demo ticket is saved here and in Tickets.")),
+    return [q.get("new") && !t.first && h("div", { class: "booked", role: "status" }, h("b", {}, "You're booked"), h("span", {}, "Your ticket is saved here and in Tickets.")),
       h("h1", {}, `${t.from.name} to ${t.to.name}`),
       !v?.claim && says(status({ t, legs, c, down })),
       v && (done || v.claim) && says(v),
@@ -537,7 +537,7 @@ function passState(t) {
   if (kind === "flexi") return used.includes(now) ? { tone: "go", head: "Ready to travel today", text: `${daysLeft(t)} of 8 days left, until ${day(until)}.` } : { tone: daysLeft(t) ? "" : "care", head: daysLeft(t) ? `${daysLeft(t)} of 8 days left` : "All 8 days used", text: daysLeft(t) ? `Start a day before you get on. Use them by ${day(until)}.` : `It ends on ${day(until)}.` };
   return { tone: "go", head: "Ready to travel today", text: `Good every day until ${day(until)}.` };
 }
-const passStub = (t, full) => h("div", { class: "stub" }, h("div", { class: "stubtop" }, h("span", {}, "Demo ticket"), h("span", {}, PASSES[t.pass.kind].name)),
+const passStub = (t, full) => h("div", { class: "stub" }, h("div", { class: "stubtop" }, h("span", {}, "Not valid for travel"), h("span", {}, PASSES[t.pass.kind].name)),
   h("div", { class: "ends" }, h("div", {}, h("b", {}, "Between"), h("span", {}, t.from.name)), h("div", {}, h("b", {}, "and"), h("span", {}, t.to.name))),
   full && h("div", { class: "codebox" }, pattern(t.id), h("div", {}, h("b", {}, "1 person"), h("span", {}, t.cls === "first" ? "First class" : "Standard class"), h("span", {}, PASSES[t.pass.kind].line), t.card && h("span", {}, `With ${CARDS[t.card].name}`), h("span", {}, "Booking ", h("b", {}, t.ref)))),
   h("div", { class: "stubfoot" }, h("span", {}, `${day(t.pass.from)} to ${day(t.pass.until)}`), h("span", {}, pounds(t.price)), !full && h("span", {}, t.ref)));
@@ -575,7 +575,7 @@ export function seasonPage(q) {
     if (e?.target.name === "pass") price.value = PASSES[k].price.toFixed(2);
     cls.hidden = k === "flexi"; noFirst.hidden = k !== "flexi";
     until.textContent = start.value ? `Good until ${day(PASSES[k].ends(start.value))}.` : "";
-    sum.replaceChildren(...(saver.checked && paid() ? [h("div", {}, h("span", {}, "16-17 Saver"), h("span", {}, `-${pounds(paid() - pays())}`)), h("div", { class: "total" }, h("span", {}, "Demo price"), h("span", {}, pounds(pays())))] : []));
+    sum.replaceChildren(...(saver.checked && paid() ? [h("div", {}, h("span", {}, "16-17 Saver"), h("span", {}, `-${pounds(paid() - pays())}`)), h("div", { class: "total" }, h("span", {}, "Total"), h("span", {}, pounds(pays())))] : []));
   };
   const cls = h("fieldset", { hidden: true }, h("legend", {}, "Class"), h("div", { class: "picks" }, radio("cls", "standard", "Standard", null, true), radio("cls", "first", "First", null, false)));
   const noFirst = h("p", { class: "small soft" }, "Flexi tickets are Standard class only, and aren't sold for journeys wholly inside London zones 1 to 6.");
@@ -596,8 +596,8 @@ export function seasonPage(q) {
   h("fieldset", {}, h("legend", {}, "Ticket"), h("div", { class: "picks tall" }, Object.entries(PASSES).map(([k, x], i) => radio("pass", k, x.name, x.line, !i))), noFirst), cls,
   field("start", "Starts on", start), until,
   h("label", { class: "kind", for: "saver" }, saver, h("span", {}, h("b", {}, "I have a 16-17 Saver"), h("span", { class: "small soft" }, "Half price. Most other railcards don't work on season tickets."))),
-  field("price", "Price before discounts, in pounds", price), h("p", { class: "small soft" }, "We don't have real fares, so this is a made-up price."), sum, wrong,
-  h("button", { type: "submit" }, "Confirm demo booking"), h("p", { class: "small soft" }, "There's no payment step. This isn't a real ticket, so you can't travel with it."));
+  field("price", "Price before discounts, in pounds", price), h("p", { class: "small soft" }, "Type the price you'd expect to pay. We don't have the train companies' fares."), sum, wrong,
+  h("button", { type: "submit" }, "Confirm booking"), h("p", { class: "small soft" }, "There's nothing to pay, and this ticket isn't valid for travel."));
   show(h("h1", {}, "Season and flexi tickets"), h("p", {}, "For the same journey again and again."), form);
   settle();
 }
@@ -614,11 +614,11 @@ export async function ticketsPage(q) {
       h("nav", { class: "views", "aria-label": "Tickets" }, [["", "Upcoming", false], ["?past=1", "Past", true]].map(([p, name, is]) => h("a", { href: `#/tickets${p}`, "aria-current": is === past && "page" }, `${name}${count(is) ? ` (${count(is)})` : ""}`))),
       passes.length > 0 && h("ul", { class: "ticketlist" }, passes.map((t) => h("li", {}, h("a", { href: `#/ticket?id=${t.id}` }, passStub(t), says(passState(t)))))),
       mine.length ? h("ul", { class: "ticketlist" }, mine.map((x) => { const v = verdict(x.c, x.t); return h("li", {}, h("a", { href: `#/ticket?id=${x.t.id}` }, stub(x.t, x), says(past ? v || status(x) : status(x)))); }))
-        : !passes.length && h("section", { class: "card" }, h("h2", {}, past ? "No past tickets" : "No tickets yet"), h("p", {}, past ? "Tickets move here when the journey ends, with any refund you can claim." : "Find a train, open it and press Book demo ticket. There's nothing to pay."), !past && h("a", { class: "button", href: "#/" }, "Find a train")),
+        : !passes.length && h("section", { class: "card" }, h("h2", {}, past ? "No past tickets" : "No tickets yet"), h("p", {}, past ? "Tickets move here when the journey ends, with any refund you can claim." : "Find a train, open it and press Book ticket. There's nothing to pay."), !past && h("a", { class: "button", href: "#/" }, "Find a train")),
       !past && h("p", {}, h("a", { class: "button quiet", href: "#/season" }, "Get a season or flexi ticket")),
       late?.trains.length > 0 && [h("h2", {}, "Try a real late train"), h("p", { class: "soft" }, "These trains really did arrive late. Book one and see what you'd get back."),
         h("ul", { class: "links rich" }, late.trains.map((x) => h("li", {}, h("a", { href: bookLink(x.mine, x.from.crs, x.to.crs) },
           h("b", {}, `${hm(x.departure)} ${x.from.name} to ${x.to.name}`), h("span", { class: "small" }, h("span", { class: "late" }, `${mins(x.late_min)} late`), h("span", { class: "soft" }, `, ${x.operator}`))))))],
-      h("p", { class: "small soft" }, "Demo tickets are kept on this device only. You can't travel with them.")];
+      h("p", { class: "small soft" }, "Tickets are kept on this device only, and aren't valid for travel.")];
   });
 }

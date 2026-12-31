@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from rail_risk.passenger import journeys as J
 from rail_risk.passenger import pages as G
 from rail_risk.passenger import tickets as T
+from rail_risk.passenger import today as Y
 from rail_risk.passenger.clock import LONDON
 
 # the first that matches is what the question is about
@@ -36,10 +37,16 @@ ABOUT = [
 MISSED = r"\b(i('ve| have)?|we('ve| have)?|just) (just )?missed (my|the|a|our) (\S+ )?(train|bus)\b"
 # what we have no data for, and who does
 NOT_HERE = [
-    (r"\bbusy\b|crowded|how full|packed|get a seat|find a seat", "I don't know how full a train will be."),
+    (r"\bbusy\b|crowded|how full|packed|get a seat|find a seat", "I don't know how full that train is. Some companies tell us, and only while it's running."),
     (r"toilet|wi-?fi|\bplug|socket|step.?free|wheelchair|accessib|\blifts?\b|parking|\bbikes?\b|bicycle|\bcafe\b|\bfood\b|luggage|\bdogs?\b|\bpets?\b", "I don't have details of what's on the train or at the station."),
     (r"\bfares?\b|\bprices?\b|\bcost\b|how much (is|are|does|would) .*(ticket|train|travel|go|get to)|cheap", "I don't have ticket prices."),
 ]  # fmt: skip
+FULL = (
+    NOT_HERE[0][0]
+    + r"|(emptiest|quietest|least busy) (coach|carriage)|(which|what) (coach|carriage)"
+)
+LIFTS = r"\blifts?\b|escalator"
+TROUBLE = r"disrupt|engineering work|line (is |been )?(closed|blocked|shut)|\b(any|are there|what) (\w+ )?(problems?|issues?|trouble)\b|\bproblems? (on|with|between|at) "
 # "the one after that": the train after the last one spoken of
 LAST = r"\blast (direct )?(train|one|service|way home)\b"
 LATER = r"\b(ones?|trains?) (right |just |straight )?after (that|this|it|them|those)\b|^(and |what about )?after that( one)?\W*$|\b(later|following) (ones?|trains?)\b"
@@ -382,6 +389,8 @@ def _option(x: dict) -> str:
     end = f"arriving about {_hm(when)}"
     if x["trip"] and not x["trip"].get("likely"):
         end = f"due {_hm(when)}, but only if you make a tight change"
+    if x["departure"].get("timetable_only"):
+        end += " by the timetable, with no live report yet"
     return f"the {_hm(x['departure']['planned'])} {' then '.join(x['operators'])} train{via}, {end}"
 
 
@@ -592,7 +601,8 @@ def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
 
 def _last(s: Asked) -> tuple[str, dict]:
     """The last way there today. Never named from an incomplete list: it could strand somebody."""
-    if s.api.freshness(s.now)["partial"]:
+    fresh = s.api.freshness(s.now)
+    if fresh["partial"] and not fresh["filled"]:
         return (
             "I can't say which train is last today, because our list of today's trains is incomplete. Ask station staff, or look at National Rail.",
             {"text": "National Rail", "href": "https://www.nationalrail.co.uk/"},
@@ -725,6 +735,40 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
             return done(f"I can't find a train numbered {q.number} today. Check the number, or tell me the time it leaves and where from.")  # fmt: skip
         out.update(again=q.about, choices=[_numbered_name(t) for t in same[:6]])
         return done(f"{len(same)} trains have the number {q.number} today, in different places or at different times. Which one is yours?")  # fmt: skip
+    if re.search(FULL, q.text) and s.trains and (x := Y.coaches(api, s.trains[0]["rid"], now)):
+        said = f"It was {x['full']}% full" + (f" leaving {x['at']}" if x["at"] else "") + f", at {_hm(x['said'])}."  # fmt: skip
+        if x["quietest"]:
+            said += f" Coach {x['quietest']} had the most room."
+        return done(said, {"text": "See every coach", "href": f"#/train/{s.trains[0]['rid']}"})
+    at = q.place or q.origin or q.dest or (s.o if not q.dest else None)
+    if re.search(LIFTS, q.text) and at:
+        name, got = api.board().station_name(at), [n["text"] for n in Y.notes(api, now) if n["kind"] == "lift" and at in n["stations"]]  # fmt: skip
+        see = {"text": f"{name} now", "href": f"#/board?station={at}&kind=dep"}
+        if got:
+            return done(" ".join(got[:2]), see)
+        return done(f"I haven't been told of a lift fault at {name}, but I may not have every message. If you need the lift, check with the station first.", {"text": "National Rail", "href": "https://www.nationalrail.co.uk/stations/"})  # fmt: skip
+    if re.search(TROUBLE, q.text):
+        ends = [x for x in (s.o, s.d) if x] or [x for x in (at,) if x]
+        got = Y.notes(api, now)
+        if len(ends) == 2:
+            got = Y.notes_for(api, now, ends, tuple(ends))
+        elif ends:
+            got = [n for n in got if ends[0] in n["stations"]]
+        else:
+            got = [n for n in got if n["kind"] == "line"]
+        names = " and ".join(api.board().station_name(x) for x in ends)
+        see = {"text": "Across the country now", "href": "#/network"}
+        if len(ends) == 2:  # what the trains themselves say comes first
+            see = {"text": "See the trains", "href": f"#/search?from={ends[0]}&to={ends[1]}"}
+            rows = api.find_trains(*ends, None, 120, now, 30)
+            off = sum(bool(a["cancelled"] or z["cancelled"]) for _, a, z in rows)
+            if off:
+                said = f"{off} of the {len(rows)} direct trains in the next 2 hours {'is' if off == 1 else 'are'} cancelled."
+                return done(" ".join([said, *(n["text"] for n in got[:2])]), see)
+        if not got:
+            return done(f"I haven't been told of any problems{f' for {names}' if names else ''} right now. Your own train can still be late, so check it before you go.", see)  # fmt: skip
+        more = f" There {'is' if len(got) == 3 else 'are'} {len(got) - 2} more." if len(got) > 2 else ""  # fmt: skip
+        return done(" ".join(n["text"] for n in got[:2]) + more, see)
     missing = next((said for rule, said in NOT_HERE if re.search(rule, q.text)), None)
     if missing and q.about in (None, "booking", "where", "arrive", "next"):
         at = q.place or q.origin or q.dest
@@ -787,7 +831,7 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
             return done(CANT_SEE)
         n = len(held)
         return done(
-            f"You have {n} demo ticket{'s' if n > 1 else ''}: {'; '.join(_ticket_name(api, t) for t in held)}. A demo ticket can't be used to travel. I can't see tickets you bought anywhere else.",
+            f"You have {n} ticket{'s' if n > 1 else ''}: {'; '.join(_ticket_name(api, t) for t in held)}. Tickets here aren't valid for travel. I can't see tickets you bought anywhere else.",
             {"text": "See your tickets", "href": "#/tickets"},
         )
     if len(many) > 1:

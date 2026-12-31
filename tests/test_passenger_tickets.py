@@ -82,7 +82,7 @@ def test_two_tickets_are_asked_about_and_the_reply_is_understood(client):  # noq
 
 def test_tickets_are_listed_and_never_change_a_question_about_another_train(client):  # noqa: F811
     c = client("08:50")
-    assert "2 demo tickets" in asked(c, "show my tickets", [ONE, TWO])["answer"]
+    assert "2 tickets" in asked(c, "show my tickets", [ONE, TWO])["answer"]
     other = asked(c, "where is the 10:20 from Birmingham New Street to London Euston", [ONE])
     assert other["page"]["mine"] == OUT
     bad = {**ONE, "price": -1}
