@@ -28,7 +28,8 @@ so that has to be agreed first.
    `RAIL_DOMAIN`, `RAIL_OPERATED_BY`, `RAIL_CONTACT` and, for messages, `RAIL_WATCH_URL`. A `$` in a
    value needs single quotes around the value.
 2. Copy these from the computer that built them, to the same places: `data/interim/passenger/models`,
-   `past.sqlite`, `history.sqlite` and the folder `records` beside it, `data/interim/ref`, `data/ref/mct.csv`.
+   `past.sqlite`, `history.sqlite`, `platforms.sqlite` and the folder `records` beside it,
+   `data/interim/ref`, `data/ref/mct.csv`.
 3. Point the domain at the server with an A record only. With an AAAA record too, visitors on the
    newer addresses would all look like one, and share one limit. Open ports 80 and 443, and nothing
    else but the one for signing in.

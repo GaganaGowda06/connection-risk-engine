@@ -18,11 +18,14 @@ from pathlib import Path
 from typing import BinaryIO
 
 from rail_risk.passenger.push import KEY
-from rail_risk.passenger.records import FOLDER, HISTORY, PAST
+from rail_risk.passenger.records import FOLDER, HISTORY, PAST, PLATFORMS
 
 
 def parts() -> dict[str, Path]:
-    return {"push_key.pem": KEY, "history.sqlite": HISTORY, "past.sqlite": PAST, "records": FOLDER}
+    return {
+        "push_key.pem": KEY, "history.sqlite": HISTORY, "past.sqlite": PAST,
+        "platforms.sqlite": PLATFORMS, "records": FOLDER,
+    }  # fmt: skip
 
 
 def save(out: BinaryIO, places: dict[str, Path]) -> list[str]:

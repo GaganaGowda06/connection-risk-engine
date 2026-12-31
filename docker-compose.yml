@@ -151,6 +151,7 @@ services:
       RAIL_RECORDS: /app/live/records
       RAIL_HISTORY: /app/live/history.sqlite
       RAIL_PAST: /app/live/past.sqlite
+      RAIL_PLATFORMS: /app/live/platforms.sqlite
       RAIL_WATCH_LOG: /app/live/alerts.log
       # only the front door can reach this container, so the visitor's address it passes on is right
       FORWARDED_ALLOW_IPS: "*"

@@ -130,8 +130,13 @@ def store(path: Path | None = None) -> sqlite3.Connection:
     con.execute("PRAGMA secure_delete=ON")  # a journey that is over leaves nothing in the file
     con.execute(
         "CREATE TABLE IF NOT EXISTS follows (id TEXT PRIMARY KEY, endpoint TEXT, p256dh TEXT, auth TEXT, "
-        "mine TEXT, origin TEXT, dest TEXT, told TEXT DEFAULT '[]', until REAL, tries INT DEFAULT 0)"
+        "mine TEXT, origin TEXT, dest TEXT, told TEXT DEFAULT '[]', until REAL, tries INT DEFAULT 0, extra INT DEFAULT 0)"
     )
+    if "extra" not in {r["name"] for r in con.execute("PRAGMA table_info(follows)")}:
+        try:
+            con.execute("ALTER TABLE follows ADD COLUMN extra INT DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # another process has just added it
     os.chmod(path, 0o600)
     return con
 
@@ -152,6 +157,7 @@ class Follow(BaseModel):
     origin: str = Field(alias="from", pattern=r"^[A-Za-z]{3}$")
     dest: str = Field(alias="to", pattern=r"^[A-Za-z]{3}$")
     told: list[str] = Field(default=[], max_length=20)
+    extra: int = Field(default=0, ge=0, le=30)  # minutes wanted on top at the change
 
 
 _new: dict = {"hour": 0, "by": {}}
@@ -207,8 +213,8 @@ def add(app: FastAPI, A) -> None:
                 )
             ident = secrets.token_urlsafe(24)
             con.execute(
-                "INSERT INTO follows (id, endpoint, p256dh, auth, mine, origin, dest, told, until) VALUES (?,?,?,?,?,?,?,?,?)",
-                (ident, f.phone.endpoint, f.phone.keys.p256dh, f.phone.keys.auth, f.mine.upper(), o, d, json.dumps(f.told), time.time() + KEEP_S),
+                "INSERT INTO follows (id, endpoint, p256dh, auth, mine, origin, dest, told, until, extra) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (ident, f.phone.endpoint, f.phone.keys.p256dh, f.phone.keys.auth, f.mine.upper(), o, d, json.dumps(f.told), time.time() + KEEP_S, f.extra),
             )  # fmt: skip
             con.execute("COMMIT")
         finally:
@@ -243,15 +249,18 @@ def sweep(A, send, con: sqlite3.Connection, wall=time.time) -> dict:
     seen: dict[tuple, dict | None] = {}
     for r in con.execute("SELECT * FROM follows").fetchall():
         n["looked"] += 1
-        ask = (r["mine"], r["origin"], r["dest"])
+        ask = (r["mine"], r["origin"], r["dest"], r["extra"] or 0)
         if ask not in seen:
             try:
-                seen[ask] = A.watch(*ask)
+                A.EXTRA.set(ask[3])
+                seen[ask] = A.watch(*ask[:3])
             except HTTPException as e:
                 seen[ask] = None if e.status_code in (404, 422) else {}
             except Exception as e:  # one odd journey must not stop everybody's alerts
                 get_logger("push").warning("journey_not_read", error=type(e).__name__)
                 seen[ask] = {}
+            finally:
+                A.EXTRA.set(0)
         w = seen[ask]
         if w == {}:
             continue  # the trouble is ours: look again next time

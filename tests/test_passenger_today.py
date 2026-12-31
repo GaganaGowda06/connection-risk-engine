@@ -227,7 +227,7 @@ def test_a_planned_journey_takes_todays_times_and_goes_when_a_change_fails(clien
     j |= {"dep": j["legs"][0]["dep"], "arr": j["legs"][1]["arr"]}
     plan = SimpleNamespace(covers=lambda d: True, rid=lambda key, on: key)
     monkeypatch.setattr(A, "timetable", lambda: plan)
-    monkeypatch.setattr(A, "plan_day", lambda o, d, on: [j])
+    monkeypatch.setattr(A, "plan_day", lambda o, d, on, way=None: [j])
     got = c.get("/api/more-ways?from=BRI&to=EUS").json()["journeys"]
     assert len(got) == 1 and [k["rid"] for k in got[0]["legs"]] == [IN, OUT]
     assert got[0]["change"] == "change at Birmingham New Street" and got[0]["spare_min"] >= 0

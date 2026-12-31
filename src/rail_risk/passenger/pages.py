@@ -178,7 +178,7 @@ def add(app: FastAPI, A) -> None:
             })  # fmt: skip
             if len(out) == limit:
                 break
-        return {"station": {"crs": crs, "name": b.station_name(crs)}, "kind": kind, "searched_from": A.iso(lo),
+        return {"station": {"crs": crs, "name": b.station_name(crs), "change_min": A.official_minutes(crs, "", "")}, "kind": kind, "searched_from": A.iso(lo),
                 "trains": out, "buses": A.buses_out(crs, None, lo, hi, now) if kind == "dep" else [],
                 "freshness": A.freshness(now)}  # fmt: skip
 

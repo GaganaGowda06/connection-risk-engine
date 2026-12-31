@@ -183,4 +183,6 @@ Evidence: DECISIONS.md, 2026-12-30.
 Open: a server and a domain, the name and address for the privacy page, National Rail's logo and their answer on showing our ranges beside Darwin's times, the timetable file's terms, a real iPhone.
 Added 2026-12-31: disruption, lift and station messages, how full each coach is, a train map, journeys of today with more than one change, and a day filled from the timetable when its list was missed.
 
+Added the same day, second round: usual platforms, extra time at changes, via and avoid for today, sorting, take me home, usual train, when to set off, meeting somebody, reading aloud, a calendar entry for today, and rights and help on a page and in the chat.
+
 Next: a chance for journeys with two changes; step-free routes; Delay Repay rules of the companies whose pages could not be read.

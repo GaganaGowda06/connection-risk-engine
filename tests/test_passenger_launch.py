@@ -92,7 +92,8 @@ def test_health_is_200_only_when_the_data_is_fresh_and_whole(client, monkeypatch
     c = client("09:10")
     fresh = {"stale": False, "stale_reason": None, "partial": False}
     stopped = {"stale": True, "stale_reason": "x"}
-    for change, code in (({}, 200), (stopped, 503), ({"partial": True}, 503)):
+    for change, code in (({}, 200), (stopped, 503), ({"partial": True}, 503),
+                         ({"partial": True, "filled": True}, 200)):  # fmt: skip
         monkeypatch.setattr(A, "freshness", lambda now, c=change: {**fresh, **c})
         r = c.get("/api/health")
         assert r.status_code == code and r.json()["ok"] == (code == 200)

@@ -140,6 +140,7 @@ def client(day, monkeypatch):
     con.close()
     monkeypatch.setattr(A, "BOARD", day / "board.sqlite")
     monkeypatch.setattr(A, "LEDGER", day / "ledger.sqlite")
+    monkeypatch.setattr(A, "PLATFORMS", day / "no-platforms.sqlite")
     monkeypatch.setattr(A, "_local", type("L", (), {})())
     monkeypatch.setattr(A, "scorer", FakeScorer)
     monkeypatch.setattr(A, "_trains", {})

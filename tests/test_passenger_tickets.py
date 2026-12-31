@@ -280,11 +280,11 @@ def test_a_bus_and_a_train_make_one_journey(client, monkeypatch):  # noqa: F811
     ten = A.uk_time("2026-10-08T10:20")
     bus = [stop("COV", 1, None, ten - 3600), stop("BHM", 2, ten - 1500, None)]
     monkeypatch.setattr(Board, "bus_runs", lambda self, crs, ev, *_: [bus] if (crs, ev) == ("COV", "dep") else [])  # fmt: skip
-    monkeypatch.setattr(A, "_time_to_change", lambda *_: 10)
+    monkeypatch.setattr(A, "minutes_needed", lambda *_: 10)
     got = A.bus_and_train("COV", "EUS", now, now + 7200, now)
     assert [(x["bus"], x["to"]["crs"]) for x in got[0]["legs"]] == [(True, "BHM"), (False, "EUS")]
     assert got[0]["change"].startswith("change at")
-    monkeypatch.setattr(A, "_time_to_change", lambda *_: 26)
+    monkeypatch.setattr(A, "minutes_needed", lambda *_: 26)
     assert A.bus_and_train("COV", "EUS", now, now + 7200, now) == []  # too tight
     assert c is not None
 
@@ -326,7 +326,7 @@ def test_a_journey_of_another_day_opens_with_every_stop(client, tmp_path, monkey
     TT.build(tiny_zip(tmp_path), path, date(2026, 12, 25))
     c = client("08:50")
     monkeypatch.setattr(A, "TIMETABLE", path)
-    monkeypatch.setattr(A, "_time_to_change", lambda *_: 10)
+    monkeypatch.setattr(A, "minutes_needed", lambda *_: 10)
     A._days_planned.clear()
     ask = {"from": "BRI", "to": "EUS", "on": "2026-12-29"}
     j = c.get("/api/ahead", params={**ask, "at": "00:00"}).json()["journeys"][0]

@@ -38,7 +38,7 @@ def faults(site: str, get=httpx.get) -> dict[str, str]:
         took = time.monotonic() - began
         if s["stale"]:
             out["stale"] = f"The train data has stopped: {s['stale_reason']}."
-        if s["partial"]:
+        if s["partial"] and not s.get("filled"):
             out["partial"] = "Some of today's trains are missing: the feed began after midnight."
         if took > SLOW_S:
             out["slow"] = "The site is slow to answer."

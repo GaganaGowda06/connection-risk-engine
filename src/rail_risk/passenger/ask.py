@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from rail_risk.passenger import journeys as J
 from rail_risk.passenger import pages as G
+from rail_risk.passenger import rights as W
 from rail_risk.passenger import tickets as T
 from rail_risk.passenger import today as Y
 from rail_risk.passenger.clock import LONDON
@@ -548,6 +549,31 @@ def _claim(s: Asked, o: str, d: str, mine: str, ticket: dict | None) -> tuple[st
     return T.said(c, ticket, late)
 
 
+def _way_asked(s: Asked) -> str | None:
+    """A third station that they want to go through, or keep away from."""
+    q = s.q
+    if not q.place or not (s.o and s.d) or q.place in (s.o, s.d):
+        return None
+    if re.search(
+        r"\bavoid|without (going|passing|changing)|\bnot (going )?(via|through)\b", q.text
+    ):
+        return f"avoid-{q.place}"
+    return f"via-{q.place}" if re.search(r"\b(via|through)\b", q.text) else None
+
+
+def _by_way(s: Asked, way: str) -> tuple[str, dict]:
+    """Today's journeys that go that way, by the live times."""
+    api = s.api
+    name = api.board().station_name
+    said = f"{name(s.o)} to {name(s.d)} {'via' if way[0] == 'v' else 'avoiding'} {name(way[-3:])}"
+    link = {"text": "See them", "href": f"#/search?from={s.o}&to={s.d}&way={way}"}
+    rows = Y.more_ways(api, s.o, s.d, s.now, s.now + 4 * 3600, s.now, way)
+    if not rows:
+        return f"I can't find a way from {said} in the next 4 hours.", {**link, "text": "See every route", "href": f"#/search?from={s.o}&to={s.d}"}  # fmt: skip
+    one = lambda j: f"{_hm(j['departure'])}, arriving {_hm(j['arrival'])} ({j['change'] or 'direct'})"  # noqa: E731,E501  # fmt: skip
+    return f"{said}: {'; '.join(one(j) for j in rows[:3])}.", link
+
+
 def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
     """Trains on a day to come: the first, the last, or the next few from the time asked."""
     q = s.q
@@ -560,9 +586,12 @@ def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
     if not days or not days["first"] <= str(on) <= days["last"]:
         return f"I don't have the trains for {day}.", None
     by = q.clock if q.clock and re.search(r"\b(by|before)\s+(about |around )?\d", q.text) else None
-    r = api.ahead(origin=s.o, dest=s.d, on=on, at=q.clock or "00:00", by=by, way=None)
-    link = {"text": "See that day", "href": f"#/ahead?from={s.o}&to={s.d}&on={on}"}
+    way = _way_asked(s)
+    r = api.ahead(origin=s.o, dest=s.d, on=on, at=q.clock or "00:00", by=by, way=way)
+    link = {"text": "See that day", "href": f"#/ahead?from={s.o}&to={s.d}&on={on}" + (f"&way={way}" if way else "")}  # fmt: skip
     names = f"{r['from']['name']} to {r['to']['name']}"
+    if way:
+        names += f" {'via' if way[0] == 'v' else 'avoiding'} {api.board().station_name(way[-3:])}"
     if r["first"] is None:
         said = f"I can't find a way from {names} on {day}, direct or with up to two changes."
         if r["next_day"]:
@@ -586,13 +615,13 @@ def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
         past = f" That train was in time for {by} on {t['made']} of the last {t['days']} {t['day_kind']}s." if t else ""  # fmt: skip
         return f"To get from {names} by {by} on {day}, the latest one leaves at {one(j)}.{past}{note}", link  # fmt: skip
     if re.search(r"\blast\b", q.text):
-        every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60)
+        every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60, way)
         return f"The last one from {names} on {day} leaves at {one(every[-1])}.{note}", link
     if re.search(r"\bfirst\b", q.text) or not r["journeys"]:
-        every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60)
+        every = api.plan_ahead(s.o, s.d, on, 0, 28 * 60, way)
         return f"The first one from {names} on {day} leaves at {one(every[0])}.{note}", link
     if not q.clock:
-        r = api.ahead(origin=s.o, dest=s.d, on=on, at="06:00", by=None, way=None)
+        r = api.ahead(origin=s.o, dest=s.d, on=on, at="06:00", by=None, way=way)
         span = f"From {_hm(r['first'])} to {_hm(r['last'])}. "
         few = r["journeys"][:2]
         return f"Yes, trains run from {names} on {day}. {span}For example: {'; '.join(one(j) for j in few)}.{note}", link  # fmt: skip
@@ -769,6 +798,16 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
             return done(f"I haven't been told of any problems{f' for {names}' if names else ''} right now. Your own train can still be late, so check it before you go.", see)  # fmt: skip
         more = f" There {'is' if len(got) == 3 else 'are'} {len(got) - 2} more." if len(got) > 2 else ""  # fmt: skip
         return done(" ".join(n["text"] for n in got[:2]) + more, see)
+    # what they are entitled to, or who can help. Money for a delay has its own, exact answer
+    if (w := W.about(q.text)) and not (q.about == "claim" and w["id"] not in ("complaint", "giveup")):  # fmt: skip
+        by = " ".join(x for x in (w["phone"] and f"Call {w['phone']}.", w["sms"] and f"Text {w['sms']}.", w["note"]) if x)  # fmt: skip
+        more = {"text": "Get me home", "href": "#/home"} if w["id"] == "stranded" else {"text": "Your rights and who can help", "href": f"#/help?about={w['id']}"}  # fmt: skip
+        if w["id"] == "assist" and at and re.search(r"step.?free|\blifts?\b|\bramp|access", q.text):  # fmt: skip
+            name = api.board().station_name(at)
+            slug = re.sub(r"[^a-z0-9]+", "-", re.sub(r"\s*\(.*\)|'", "", name.lower())).strip("-")
+            see = {"text": f"{name} on National Rail", "href": f"https://www.nationalrail.co.uk/stations/{slug}/"}  # fmt: skip
+            return done(f"I don't have details of the way to each platform at {name}, but National Rail does. {w['text']} {by}", see, more)  # fmt: skip
+        return done(" ".join(x for x in (w["text"], by) if x), more, {"text": f"Where this is from{f' ({w["rule"]})' if w['rule'] else ''}", "href": w["url"]})  # fmt: skip
     missing = next((said for rule, said in NOT_HERE if re.search(rule, q.text)), None)
     if missing and q.about in (None, "booking", "where", "arrive", "next"):
         at = q.place or q.origin or q.dest
@@ -784,6 +823,8 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
             return done(q.unsure)
         said, link = _ahead(api, s, on)
         return done(said, link)
+    if way := _way_asked(s):
+        return done(*_by_way(s, way))
     if re.search(NEARBY, q.text):
         return done("On the Plan page, tap the target in the From box and I'll list the stations near you.", {"text": "Plan a journey", "href": "#/"})  # fmt: skip
     if re.search(OFF_TOPIC, q.text) and not s.trains and not (q.origin or q.dest):
@@ -967,6 +1008,8 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
         if c is None:
             return done("It doesn't stop there.")
         plat = c["dep_plat"] or c["arr_plat"]
+        if not plat and (u := c.get("usual")):
+            return done(f"It hasn't been given yet. It's usually platform {u['platform']} at {_name(c)}: it was on {u['used']} of the last {u['days']} days I have. Check the boards before you go to it.")  # fmt: skip
         return done(
             f"Platform {plat} at {_name(c)}, as far as I know now. Check the boards, because it can change."
             if plat

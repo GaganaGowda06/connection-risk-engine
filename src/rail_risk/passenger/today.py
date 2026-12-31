@@ -201,9 +201,10 @@ def where(A, t: dict, now: int) -> dict | None:
 # ---- today with more changes
 
 
-def more_ways(A, o: str, d: str, lo: int, hi: int, now: int) -> list[dict]:
+def more_ways(A, o: str, d: str, lo: int, hi: int, now: int, way: str | None = None) -> list[dict]:  # fmt: skip
     """Journeys with a change that the timetable finds, on any line and across London, checked
-    against the live times: one with a cancelled train, or a change that no longer works, goes."""
+    against the live times: one with a cancelled train, or a change that no longer works, goes.
+    With `way`, only those through a station or away from it, and direct trains count too."""
     t = A.timetable()
     if t is None:
         return []
@@ -212,8 +213,8 @@ def more_ways(A, o: str, d: str, lo: int, hi: int, now: int) -> list[dict]:
         return []
     zero = int(datetime(on.year, on.month, on.day, tzinfo=LONDON).timestamp())
     out = []
-    for j in A.plan_day(o, d, on):
-        if len(j["legs"]) < 2 or not lo - 3600 <= zero + j["dep"] * 60 <= hi or any(x["bus"] for x in j["legs"]):  # fmt: skip
+    for j in A.plan_day(o, d, on, way):
+        if (len(j["legs"]) < 2 and not way) or not lo - 3600 <= zero + j["dep"] * 60 <= hi or any(x["bus"] for x in j["legs"]):  # fmt: skip
             continue
         got = _live(A, t, j, on, zero, now)
         if got and lo <= got["start"] <= hi:
@@ -300,12 +301,23 @@ def add(app: FastAPI, A) -> None:
         dest: str = Query(alias="to", pattern=G.CRS),
         at: str | None = Query(None, pattern=G.WHEN),
         window_min: int = Query(120, ge=10, le=240),
+        way: str | None = Query(None, pattern=A.WAY),
     ) -> dict:
         """Today's journeys with any changes, for places that few trains join."""
         now = A.clock().now()
         o, d = A.stations_asked(origin, dest)
         lo, hi, _ = A.window(at, window_min, now)
-        return {"journeys": more_ways(A, o, d, lo, hi, now), "freshness": A.freshness(now)}
+        way = A.way_asked(way, o, d)
+        said = way and {
+            "kind": way.split("-")[0],
+            "crs": way[-3:],
+            "name": A.board().station_name(way[-3:]),
+        }
+        return {
+            "way": said,
+            "journeys": more_ways(A, o, d, lo, hi, now, way),
+            "freshness": A.freshness(now),
+        }
 
 
 __all__ = ["add", "coaches", "fullness", "more_ways", "notes", "notes_for", "where"]

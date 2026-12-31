@@ -1,0 +1,103 @@
+# What a passenger is entitled to and who can help, in our words, with where each was read.
+# "words" are what a question has to match for the chat to answer with it. A fact that two official
+# pages disagree about is left out or says so. The conditions change: check the edition each autumn.
+edition: "National Rail Conditions of Travel, from 23 November 2025"
+checked: 2026-12-31
+sources:
+  conditions: https://www.southeasternrailway.co.uk/-/media/goahead/southeastern/documents/policies/national_rail_conditions_of_travel_2025.pdf
+  assist: https://www.nationalrail.co.uk/help-and-assistance/passenger-assist/
+  contact: https://www.nationalrail.co.uk/help-and-assistance/contact-us/
+  police: https://www.nationalrail.co.uk/help-and-assistance/text-61016/
+  ombudsman: https://www.railombudsman.org/
+  bikes: https://www.nationalrail.co.uk/cyclists
+topics:
+  - id: stranded
+    title: You can't get home tonight
+    text: >-
+      If disruption stops you finishing your journey, any train company that reasonably can must get
+      you there another way or, if it comes to that, give you somewhere to stay the night. Ask staff or use a Help Point before you pay for anything yourself.
+    rule: Condition 28.2
+    source: conditions
+    words: 'strand|\bstuck\b|somewhere to (stay|sleep)|\bhotel|overnight|can.?t get home|no (more|other) trains?|missed (the|my) last (train|one)|last train (is|was|has been|got) cancel'
+  - id: cancelled
+    title: Your train is cancelled
+    text: >-
+      You can normally travel with the same company on either of the two trains before it or the two
+      after it. If you'd rather not travel, you can have all your money back with no fee. Ask the
+      company you bought the ticket from within 28 days.
+    rule: Conditions 28.3 and 30
+    source: conditions
+    words: '(rights?|entitled|allowed|happens).*cancel|cancel.*(rights?|entitled|what (can|do|should) i do)'
+  - id: hour
+    title: Your train is over an hour late
+    text: >-
+      If it's likely to be more than 60 minutes late, you can travel on a later day instead with the
+      same ticket. The company may also give you food and drink while you wait, so ask.
+    rule: Conditions 28.4 and 28.6
+    source: conditions
+    words: '(over|more than) (an|one|1) hour (late|delay)|60 minutes? (late|delay)|(free|any) (food|drink|meal)|travel (tomorrow|another day|on a(nother|\s?later) day) instead'
+  - id: giveup
+    title: You turn back or don't go
+    text: >-
+      If your train is late, cancelled or moved to another time and you decide not to go, you get a
+      full refund with no fee. That also covers you if you set off, can't finish the journey because
+      of a delay or a cancellation, and go back to where you started.
+    rule: Condition 30.1
+    source: conditions
+    words: '(decide|decided|choose) not to (go|travel)|(turn|turned|go|went) back|not (go|travel)(ing)? (any ?more|now)|don.?t want to (go|travel)'
+  - id: assist
+    title: Help getting on and off
+    text: >-
+      Passenger Assist is free, for anyone who needs a hand: a ramp, a guide, or help with bags. Book
+      it up to 2 hours before you travel, at any time of day. You can also just turn up and ask staff,
+      but it may take longer.
+    phone: "0800 022 3720"
+    sms: "60083"
+    note: The text line is open Monday to Friday, 09:00 to 17:00.
+    source: assist
+    words: 'passenger assist|assisted travel|\bassistance\b|wheelchair|\bramp\b|disab(led|ility)|\bblind\b|\bdeaf\b|visually|mobility|help (me )?(getting|to get|get) (on|off|onto)|step.?free'
+  - id: police
+    title: You feel unsafe, or saw something wrong
+    text: >-
+      In an emergency call 999. For anything else on a train or at a station, text British Transport
+      Police.
+    phone: "0800 40 50 40"
+    sms: "61016"
+    source: police
+    words: 'unsafe|harass|assault|\bpolice\b|threaten|\bstolen\b|\btheft\b|\brobbed\b|suspicious|being followed'
+  - id: enquiries
+    title: Talk to a person about trains
+    text: National Rail Enquiries is open 24 hours, every day but Christmas Day.
+    phone: "03457 48 49 50"
+    source: contact
+    words: '(phone|telephone|call|speak|talk) (number|to (a |some)?(person|human|body|one))|phone number|national rail enquiries'
+  - id: complaint
+    title: The company won't sort it out
+    text: >-
+      Complain to the train company first. If they give you a final answer you don't accept, or 40
+      working days go by, the Rail Ombudsman looks at it for free.
+    phone: "0330 094 0362"
+    source: ombudsman
+    words: 'complain|ombudsman|(refused|rejected|turned down|ignored) my (claim|refund|complaint)'
+  - id: lost
+    title: You left something behind
+    text: >-
+      Ask the company that ran your train, or the one that runs the station if you left it there.
+      Tell them the time and the coach. Your train's page here has the company's name.
+    source: contact
+    words: 'lost property|(left|lost|forgot)( \w+){0,4} (on|at|in) (the|a|my) (train|station|platform|seat)|(left|lost) my (bag|phone|coat|wallet|keys|laptop|umbrella)'
+  - id: bike
+    title: Taking a bike
+    text: >-
+      Most trains take bikes, but some don't at busy times and some need a booking or charge for it,
+      so check with the company first. A fully folding bike counts as luggage. Buses that replace
+      trains may not take one.
+    rule: Conditions 22 and 27.1
+    source: conditions
+    words: '\bbikes?\b|bicycle|\bcycles?\b|e-?scooter'
+  - id: luggage
+    title: Bags and pushchairs
+    text: You can take up to three items, if there's room and they don't block a door or an aisle. A pushchair has to fold.
+    rule: Condition 23
+    source: conditions
+    words: 'luggage|suitcase|\bbags?\b|pushchair|\bpram\b|\bbuggy\b'

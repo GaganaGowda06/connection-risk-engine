@@ -1,7 +1,8 @@
 // The app's other pages: saved journeys, station boards, how a route usually runs, the last way
 // home and trouble across the network. Everything saved stays in this browser.
+import * as E from "./extra.js";
 import {
-  Problem, best, busList, busNote, chanceChip, clearAll, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platform, say, shortState, stateOf, stationField, store, timeOf, wakeNow,
+  Problem, best, busList, busNote, chanceChip, clearAll, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platBadge, say, shortState, stateOf, stationField, store, timeOf, wakeNow,
 } from "./app.js";
 
 // ---- what is kept on this device
@@ -98,7 +99,7 @@ export function savedCard({ j, trains, changes }) {
         store.set("journeys", saved().map((x) => (both(x, j) ? { ...x, from: j.to, to: j.from, flip: false } : x)));
         wakeNow();
       } }, icon("swap"))),
-    trains?.length ? h("ul", { class: "next3" }, trains.map((t) => row(`#/train/${t.rid}?${new URLSearchParams({ from: j.from.crs, to: j.to.crs })}`, t.departure, t.arrival, [shortState(t.departure), platform(t.departure) && h("span", { class: "plat" }, platform(t.departure).replace("Platform ", "Plat "))])))
+    trains?.length ? h("ul", { class: "next3" }, trains.map((t) => row(`#/train/${t.rid}?${new URLSearchParams({ from: j.from.crs, to: j.to.crs })}`, t.departure, t.arrival, [shortState(t.departure), platBadge(t.departure, true)])))
       : changes.length ? h("ul", { class: "next3" }, changes.map((c) => row(`#/change?${new URLSearchParams({ inbound: c.inbound_rid, outbound: c.outbound_rid, hub: c.hub.crs, from: j.from.crs, to: j.to.crs })}`, c.start, c.finish, c.chance_of_making_it === null ? `change at ${c.hub.name}` : `${percent(c.chance_of_making_it)} to make the change`)))
         : h("p", { class: "small soft" }, none));
 }
@@ -174,7 +175,7 @@ export async function lastPage(q) {
         h("p", {}, end.hub ? `Change at ${end.hub.name}. ` : "It's direct. ", `Due in at ${hm(end.arrival.planned)}. We can't see another after it, so a cancellation or a missed change could leave you stuck.`),
         before && h("p", {}, h("b", {}, `Aim for the ${hm(before.departure.planned)}`), ` and you still have the ${hm(end.departure.planned)} to fall back on.`)),
       h("h2", {}, "The last trains today"), h("ul", { class: "links rich" }, d.last.map(row)),
-      h("p", { class: "small soft" }, "Direct trains, and journeys with one change that should work at least 8 times in 10. Check with staff before you rely on the very last one.")];
+      h("p", { class: "small soft" }, "Direct trains, and journeys with one change that should work at least 8 times in 10. Check with staff before you rely on the very last one."), h("p", {}, h("a", { href: "#/help?about=stranded" }, "If you can't get home: what the train company must do"))];
   });
 }
 
@@ -191,7 +192,7 @@ export async function boardPage(q) {
     return main.replaceChildren(h("h1", {}, "Station boards"), h("p", { class: "soft" }, "Every departure and arrival at any station in Great Britain."), form);
   }
   const at = q.get("at");
-  await live(async () => { const [b, n] = await Promise.all([get("board", { station: code, kind, at }), at ? null : maybe(get("disruption", { station: code }))]); return { ...b, notes: n?.notes }; }, (d) => {
+  await live(async () => { const [b, n] = await Promise.all([get("board", { station: code, kind, at }), at ? null : maybe(get("disruption", { station: code }))]); return { ...b, notes: n?.notes, near: (await E.stationFacts(b.station)).near }; }, (d) => {
     const dep = kind === "dep";
     document.title = `${d.station.name} ${dep ? "departures" : "arrivals"}`;
     store.set("station", d.station);
@@ -206,10 +207,10 @@ export async function boardPage(q) {
         return h("li", {}, h("a", { href: `#/train/${t.rid}${dep ? `?${new URLSearchParams({ from: code })}` : ""}` },
           h("b", { class: off && "was" }, hm(t.stop.planned)),
           h("span", {}, h("b", {}, t.other_end.name), h("span", { class: "small soft" }, t.operator, t.number && `, train ${t.number}`, t.coaches && `, ${t.coaches} coaches`), t.why?.text && h("span", { class: "small soft" }, `Because of ${t.why.text}`)),
-          h("span", { class: "right small" }, platform(t.stop) && h("span", { class: "plat" }, platform(t.stop).replace("Platform ", "Plat ")), stateOf(t.stop))));
+          h("span", { class: "right small" }, platBadge(t.stop, true), stateOf(t.stop))));
       })) : h("p", { class: "soft" }, d.buses.length ? "No trains in the next two hours." : "Nothing in the next two hours."),
       d.buses.length > 0 && [h("h2", {}, "Buses replacing trains"), busList(d.buses, true), h("p", { class: "small soft" }, busNote)],
-      next && h("p", {}, h("a", { class: "button quiet", href: to(code, kind, next.slice(0, 16)) }, "Later trains"))];
+      next && h("p", {}, h("a", { class: "button quiet", href: to(code, kind, next.slice(0, 16)) }, "Later trains")), E.stationCard(d.station, d.near)];
   });
 }
 
@@ -218,10 +219,12 @@ export async function boardPage(q) {
 // ---- messages about lines and stations
 
 const KINDS = { line: "On the line", lift: "Lifts and access", station: "At the station" };
+const ukDate = (t) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", day: "numeric", month: "long" }).format(new Date(t));
+const saidAt = (t) => `at ${hm(t)}${ukDate(t) === ukDate(nowMs()) ? "" : ` on ${ukDate(t)}`}`;
 export function noteCards(notes, title = "Right now") {
   if (!notes?.length) return null;
   const one = (n) => h("li", {}, h("b", { class: n.severe ? "stop" : n.kind === "line" ? "care" : "" }, n.at?.length ? `${KINDS[n.kind]}: ${n.at.join(", ")}` : KINDS[n.kind]),
-    h("span", {}, n.text), h("span", { class: "small soft" }, `Said at ${dated(hm(n.said), new Date(n.said))}. `, n.url && h("a", { href: n.url, target: "_blank", rel: "noopener noreferrer" }, "More on National Rail")));
+    h("span", {}, n.text), h("span", { class: "small soft" }, `Said ${saidAt(n.said)}. `, n.url && h("a", { href: n.url, target: "_blank", rel: "noopener noreferrer" }, "More on National Rail")));
   const [main_, rest] = [notes.slice(0, 2), notes.slice(2)];
   return h("section", { class: "card notes" }, h("h2", {}, title), h("ul", {}, main_.map(one)),
     rest.length > 0 && h("details", {}, h("summary", {}, `${rest.length} more ${rest.length === 1 ? "message" : "messages"}`), h("ul", {}, rest.map(one))));
@@ -357,12 +360,20 @@ export async function savedPage() {
       wakeNow();
       say("Everything saved on this device has been cleared.");
     } }, "Clear everything saved"),
-    h("h2", {}, "More"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/network" }, "Trouble across the network now")), h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")), h("li", {}, h("a", { href: "#/privacy" }, "Privacy")))]);
+    h("h2", {}, "More"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/settings" }, "Your settings: extra change time, home station")), h("li", {}, h("a", { href: "#/help" }, "When things go wrong: your rights and who can help")), h("li", {}, h("a", { href: "#/network" }, "Trouble across the network now")), h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")), h("li", {}, h("a", { href: "#/privacy" }, "Privacy")))]);
 }
 
 // ---- the nearest stations, worked out here so that the position is never sent
 
 let places = null;
+const RAD = Math.PI / 180;
+const apart = (a, b, x, y) => 12742 * Math.asin(Math.sqrt(Math.sin(((x - a) * RAD) / 2) ** 2 + Math.cos(a * RAD) * Math.cos(x * RAD) * Math.sin(((y - b) * RAD) / 2) ** 2));
+// the stations around another one
+export async function around(crs) {
+  places ||= (await get("places")).places;
+  const me = places.find((p) => p[0] === crs);
+  return me ? places.filter((p) => p[0] !== crs).map(([c, name, x, y]) => ({ crs: c, name, km: apart(me[2], me[3], x, y) })).sort((p, r) => p.km - r.km).filter((p) => p.km < 8).slice(0, 4) : [];
+}
 export async function nearest() {
   if (!window.isSecureContext) throw new Problem("Phones only share your location with a secure (https) address. Type a station instead.");
   if (!("geolocation" in navigator)) throw new Problem("This browser can't tell us where you are.");
@@ -371,9 +382,7 @@ export async function nearest() {
   places ||= (await get("places")).places;
   if (!places.length) throw new Problem("We don't have station locations here. Type a station instead.");
   const { latitude: a, longitude: b } = pos.coords;
-  const rad = Math.PI / 180;
-  const km = (x, y) => 12742 * Math.asin(Math.sqrt(Math.sin(((x - a) * rad) / 2) ** 2 + Math.cos(a * rad) * Math.cos(x * rad) * Math.sin(((y - b) * rad) / 2) ** 2));
-  const found = places.map(([crs, name, x, y]) => ({ crs, name, km: km(x, y) })).sort((p, r) => p.km - r.km).slice(0, 5);
+  const found = places.map(([crs, name, x, y]) => ({ crs, name, km: apart(a, b, x, y) })).sort((p, r) => p.km - r.km).slice(0, 5);
   if (found[0].km > 80) throw new Problem("There's no station near where you are. Type one instead.");
   return found;
 }
