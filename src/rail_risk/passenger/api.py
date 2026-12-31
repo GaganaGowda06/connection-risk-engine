@@ -1800,7 +1800,7 @@ def scorecard() -> dict:
     return card
 
 
-G.add(app, sys.modules[__name__])
+last_trains = G.add(app, sys.modules[__name__])
 N.add(app, sys.modules[__name__])
 
 # last, so that it never hides an /api path

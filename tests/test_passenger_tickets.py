@@ -207,7 +207,9 @@ def test_a_missed_train_and_things_we_do_not_know(client):  # noqa: F811
     assert c.get("/api/ahead?from=BHM&to=EUS&on=2026-12-29").status_code == 503  # none loaded
 
 
-def test_the_one_after_that_and_other_follow_ups(client):  # noqa: F811
+def test_the_one_after_that_and_other_follow_ups(client, monkeypatch):  # noqa: F811
+    from rail_risk.passenger import api as A
+
     c = client("08:50")
     page = {"from": "BHM", "to": "EUS"}
     first = asked(c, "next train to London Euston", [], page)
@@ -218,7 +220,13 @@ def test_the_one_after_that_and_other_follow_ups(client):  # noqa: F811
     assert "can't find another" in done["answer"]
     assert "can't answer" in asked(c, "where is the nearest pub", [])["answer"]
     assert "target" in asked(c, "what is the nearest station", [])["answer"]
-    assert asked(c, "last train today", [], page)["about"] == "next"
+    last = asked(c, "last train today", [], page)
+    assert last["about"] == "next" and last["answer"].startswith("The last way from Birmingham")
+    assert "#/last?from=BHM&to=EUS" in last["links"][0]["href"]
+    monkeypatch.setattr(A, "partial", lambda now: True)
+    assert (
+        "can't say which train is last" in asked(c, "when is the last train?", [], page)["answer"]
+    )
 
 
 def test_a_second_change_is_found_and_has_to_save_time():

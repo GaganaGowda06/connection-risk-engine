@@ -1,6 +1,6 @@
 // Keeps the pages and the last answers on the device, for when there is no signal.
 // The network is always asked first. A saved answer is marked, so the page can say how old it is.
-const SHELL = "shell-12";
+const SHELL = "shell-13";
 const FILES = ["/", "app.js", "more.js", "tickets.js", "money.js", "app.css", "icon.svg", "icon-192.png", "manifest.webmanifest"];
 const KEEP = 40;
 const WAIT_MS = 10000;

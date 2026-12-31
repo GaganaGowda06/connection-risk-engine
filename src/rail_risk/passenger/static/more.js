@@ -162,6 +162,8 @@ export async function lastPage(q) {
   await live(() => get("last", { from: q.get("from"), to: q.get("to") }), (d) => {
     document.title = `Last trains, ${d.from.name} to ${d.to.name}`;
     const top = [h("h1", {}, `${d.from.name} to ${d.to.name}`), routeTabs(d, "last")];
+    // naming a last train from an incomplete list could leave somebody stranded
+    if (d.freshness.partial) return [...top, h("section", { class: "card" }, h("h2", {}, "We can't say which train is last today"), h("p", {}, "Our list of today's trains is incomplete. Ask station staff, or look at ", h("a", { href: "https://www.nationalrail.co.uk/", target: "_blank", rel: "noopener noreferrer" }, "National Rail"), "."))];
     if (!d.last.length) return [...top, h("p", {}, "We can't find a later way there today, direct or with one change. Ask station staff.")];
     const [end, before] = d.last;
     const row = (x) => h("li", {}, h("a", { href: offerLink(x, d.from.crs, d.to.crs) }, h("b", {}, timeOf(x.departure), ` to ${hm(best(x.arrival))}`),
@@ -217,6 +219,8 @@ export async function networkPage() {
     document.title = "Trains across the country";
     const pc = (n, of) => `${((100 * n) / (of || 1)).toFixed(n / (of || 1) < 0.1 ? 1 : 0)}%`;
     const bad = (x) => (x.cancelled + x.late) / x.trains;
+    // the trains that reach us part way through a day are mostly the late and cancelled ones
+    if (d.freshness.partial) return [h("h1", {}, "Across the country now"), h("section", { class: "card" }, h("p", {}, "Our list of today's trains is incomplete, so we can't say how many are late or cancelled."))];
     const big = d.companies.filter((x) => x.trains >= 10);
     const row = (x) => {
       const bar = h("span", { class: "stack", "aria-hidden": "true" }, [["fine", x.trains - x.late - x.cancelled], ["slow", x.late - x.very_late], ["very", x.very_late], ["gone", x.cancelled]].map(([k, v]) => { const i = h("i", { class: k }); i.style.width = `${(100 * v) / x.trains}%`; return i; }));

@@ -425,7 +425,7 @@ async function search(q) {
     const mixed = d.mixed.length > 0 && [h("h2", {}, "Part of the way by bus"), h("ul", { class: "rows" }, d.mixed.map((j) => aheadRow(j))), h("p", { class: "small soft" }, busNote)];
     const shown = d.trains.length ? d.trains.map((t) => t.departure.planned) : c.changes.map((x) => x.start.planned);
     return [h("h1", {}, `${d.from.name} to ${d.to.name}`), X.routeTabs(d, "search"),
-      h("p", { class: "headrow" }, h("span", { class: "soft" }, when), X.saveButton({ from: d.from, to: d.to })), { keep: form }, routeHealth(d.trains),
+      h("p", { class: "headrow" }, h("span", { class: "soft" }, when), X.saveButton({ from: d.from, to: d.to })), { keep: form }, !d.freshness.partial && routeHealth(d.trains),
       s?.ahead && !d.trains.length && !c.changes.length && !d.mixed.length && !d.buses.length && h("p", { class: "note" }, h("b", {}, "Nothing leaves in the next two hours. "), h("a", { href: aheadLink(d.from.crs, d.to.crs, s.ahead.first) }, `See ${dayName(s.ahead.first)}`)),
       ...(d.trains.length ? [direct, bus, mixed, change] : [bus, mixed, change, direct]), X.moreTrains(d, shown)];
   });
@@ -1150,6 +1150,7 @@ async function ask(text) {
   if (Object.values(r.page).some(Boolean)) here = chat = r.page;
   const same = last && last.answer === r.answer;
   said.replaceChildren(h("p", {}, same ? `Nothing has changed since ${last.at}. ${r.answer}` : r.answer),
+    ...(r.freshness.partial ? [h("p", { class: "small care" }, "Some of today's trains are missing from our list, so there may be others, and a later last train.")] : []),
     ...r.links.map((l) => h("p", { class: "small" }, h("a", l.href.startsWith("#") ? { href: l.href } : { href: l.href, target: "_blank", rel: "noopener noreferrer" }, l.text))));
   last = { answer: r.answer, at: same ? last.at : hm(r.freshness.now) };
   suggest();

@@ -362,3 +362,4 @@
 - 2026-12-30 The limit on requests is 900 a minute for each address, up from 300, because a phone network or a station's wifi puts many people behind one address. New alerts are limited to 60 an hour for each address, counted in memory and never stored.
 - 2026-12-30 A live board answers for times up to 4 in the morning after its last day. Later than that it says that the timetable isn't in yet.
 - 2026-12-30 The train records are packed a sixteenth of the stations at a time, with 1 GB for DuckDB, because the server's container has 3 GB and the old way took 3.9 GB.
+- 2026-12-31 While a live day's list is incomplete, the site doesn't name a last train, sum up a route or count cancellations across the country. The trains that reach a board started part way through a day are mostly the changed ones. The feed keeps about an hour, so a stop overnight can't be filled in afterwards.

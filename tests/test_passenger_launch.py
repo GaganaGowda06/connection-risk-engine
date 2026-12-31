@@ -216,6 +216,18 @@ def test_every_page_credits_national_rail_and_links_to_privacy():
     assert app.count("Powered by National Rail Enquiries") >= 2  # the chat page, and About
 
 
+def test_pages_that_sum_up_a_day_hold_back_when_the_list_is_incomplete(client):
+    params = {"from": "BHM", "to": "EUS"}
+    for path in ("last", "network", "trains"):
+        r = client("09:10").get(f"/api/{path}", params={} if path == "network" else params)
+        assert "partial" in r.json()["freshness"], path
+    more, app = (STATIC / "more.js").read_text(), (STATIC / "app.js").read_text()
+    for page in ("lastPage", "networkPage"):
+        body = more.split(f"function {page}(")[1].split("export async function")[0]
+        assert "d.freshness.partial" in body, page
+    assert "!d.freshness.partial && routeHealth" in app and "r.freshness.partial" in app
+
+
 def test_the_server_command_starts_the_site_and_nothing_else():
     d = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
     started = {k for k, v in d.items() if "hosted" in v.get("profiles", ["hosted"])}

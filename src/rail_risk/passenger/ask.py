@@ -41,6 +41,7 @@ NOT_HERE = [
     (r"\bfares?\b|\bprices?\b|\bcost\b|how much (is|are|does|would) .*(ticket|train|travel|go|get to)|cheap", "I don't have ticket prices."),
 ]  # fmt: skip
 # "the one after that": the train after the last one spoken of
+LAST = r"\blast (direct )?(train|one|service|way home)\b"
 LATER = r"\b(ones?|trains?) (right |just |straight )?after (that|this|it|them|those)\b|^(and |what about )?after that( one)?\W*$|\b(later|following) (ones?|trains?)\b"
 NEARBY = r"\b(nearest|closest)\b.*\bstations?\b|\bstations?\b.*\bnear (me|here)\b"
 OFF_TOPIC = r"\b(pubs?|bars?|restaurants?|hotels?|weather|taxis?|uber|shops?|supermarkets?)\b"
@@ -589,6 +590,25 @@ def _ahead(api, s: Asked, on: date) -> tuple[str, dict | None]:
     return f"{names} on {day}: {'; '.join(one(j) for j in r['journeys'][:3])}.{note}", link
 
 
+def _last(s: Asked) -> tuple[str, dict]:
+    """The last way there today. Never named from an incomplete list: it could strand somebody."""
+    if s.api.freshness(s.now)["partial"]:
+        return (
+            "I can't say which train is last today, because our list of today's trains is incomplete. Ask station staff, or look at National Rail.",
+            {"text": "National Rail", "href": "https://www.nationalrail.co.uk/"},
+        )
+    see = {"text": "See the last trains", "href": f"#/last?from={s.o}&to={s.d}"}
+    r = s.api.last_trains(s.o, s.d)
+    names = f"{r['from']['name']} to {r['to']['name']}"
+    if not r["last"]:
+        return f"I can't find a later way from {names} today, direct or with one change. Ask station staff.", see  # fmt: skip
+    end, *before = r["last"]
+    said = f"The last way from {names} today is {_option(end)}."
+    if before:
+        said += f" Aim for the {_hm(before[0]['departure']['planned'])} if you can, so there's still one after it."
+    return said, see
+
+
 def _date(iso: str) -> str:
     d = date.fromisoformat(iso)
     return f"{d.day} {d:%B}"
@@ -744,6 +764,8 @@ def reply(api, text: str, page: dict, tickets: list[dict] = (), again: str | Non
         s.ident, s.trains = None, []
         done(said, {"text": "See this train", "href": f"#/train/{t2['rid']}?from={s.o}&to={s.d}"})
         return {**out, "after": leaves}
+    if re.search(LAST, q.text) and q.about in (None, "next", "arrive") and s.o and s.d:
+        return done(*_last(s))
     if re.search(MISSED, q.text):
         if not (s.o and s.d):
             return done("Tell me where you're going from and to, and I'll find the next train.")

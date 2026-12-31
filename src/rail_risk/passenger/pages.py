@@ -280,3 +280,5 @@ def add(app: FastAPI, A) -> None:
         names = {s["crs"]: s["name"] for s in A.all_stations()}
         return {"places": [[p["crsCode"], names[p["crsCode"]], round(p["lat"], 4), round(p["long"], 4)]
                            for p in _places(PLACES) if p["crsCode"] in names]}  # fmt: skip
+
+    return last
