@@ -1,6 +1,6 @@
 // Demo tickets: booked like any other but without paying, kept in this browser, and tied to their
 // trains, so that a ticket says where its train is, what to do when it goes wrong and what is owed.
-import { Problem, aheadLink, best, callRow, claimCard, dayName, followLink, get, go, h, hm, live, looking, main, maybe, mins, nowMs, percent, platform, reason, say, stateOf, stationField, store, timeOf, wakeNow } from "./app.js";
+import { Problem, aheadLink, arriving, best, callRow, claimCard, dayName, followLink, get, go, h, hm, live, looking, main, maybe, mins, nowMs, percent, platform, reason, say, stateOf, stationField, store, timeOf, wakeNow } from "./app.js";
 import { trackRecord } from "./more.js";
 import { CARDS, cardOff, cardStop, voucherOff } from "./money.js";
 
@@ -401,7 +401,7 @@ function swapList(t, o) {
   };
   const gone = o.mine?.cancelled;
   const same = list.every((x) => x.ticket.text === list[0].ticket.text); // one rule for all is said once
-  const body = list.length ? h("ul", { class: "nexts swaps" }, list.map((x) => h("li", {}, h("div", {}, h("b", {}, timeOf(x.departure)), ` arriving about ${hm(x.trip?.likely || best(x.arrival))}`, h("br"), h("span", { class: "small soft" }, x.operators.join(", then "), x.hub && `, changing at ${x.hub.name}`, platform(x.departure) && `, ${platform(x.departure).replace("Platform", "platform")}`), gone && !same && [h("br"), h("span", { class: "small" }, x.ticket.text)]), h("button", { type: "button", class: "plain small", "aria-label": `Change to the ${hm(x.departure.planned)}`, onclick: () => to(x) }, "Change to this"))))
+  const body = list.length ? h("ul", { class: "nexts swaps" }, list.map((x) => h("li", {}, h("div", {}, h("b", {}, timeOf(x.departure)), ` ${arriving(x)}`, h("br"), h("span", { class: "small soft" }, x.operators.join(", then "), x.hub && `, changing at ${x.hub.name}`, platform(x.departure) && `, ${platform(x.departure).replace("Platform", "platform")}`), gone && !same && [h("br"), h("span", { class: "small" }, x.ticket.text)]), h("button", { type: "button", class: "plain small", "aria-label": `Change to the ${hm(x.departure.planned)}`, onclick: () => to(x) }, "Change to this"))))
     : h("p", {}, "We can't find another train in the next 2 hours. Ask station staff about other routes.");
   const rule = gone ? h("p", { class: "small soft" }, "From ", h("a", { href: o.ticket_rule.url, target: "_blank", rel: "noopener noreferrer" }, "National Rail's ticket rule"), " for cancelled trains.") : h("p", { class: "small soft" }, t.kind === "advance" ? "A real Advance ticket is normally for the booked train only, so you'd have to change it first." : t.kind === "offpeak" ? "A real Off-Peak ticket works on another train if it's outside the busy times." : "A real Anytime ticket works on any of these.");
   return gone ? h("section", { class: "card pick" }, h("h2", {}, "Take one of these instead"), same && list.length > 0 && h("p", {}, list[0].ticket.text), body, rule) : h("details", { class: "again" }, h("summary", {}, "Change to another train"), body, rule);

@@ -73,7 +73,9 @@ def advise(mine: dict, others: list[dict]) -> dict:
     after a cancellation they may not be there in time for it."""
     after = [o for o in others if o["leaves"] >= mine["start"]["dep"]]
     if mine["cancelled"]:
-        best = min(after or others, key=lambda o: o["likely"], default=None)
+        best = min(
+            after or others, key=lambda o: (o["likely"] is None, o["likely"] or 0), default=None
+        )
         return {"say": "cancelled", "pick": best}
     if mine["likely"] is None or mine["late"] is None:
         return {"say": "too_early", "pick": None}

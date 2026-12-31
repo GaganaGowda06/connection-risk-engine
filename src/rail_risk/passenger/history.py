@@ -85,10 +85,13 @@ def day_stops(root: Path, day: date, stations: Path, dest: Path, only: set[str] 
     return n
 
 
+PARTS = 16
+
+
 def pack(files: list[Path], days: list[date], dest: Path) -> dict:
     """One row per train and stop. Trains seen on fewer than MIN_DAYS days are left out."""
     con = duckdb.connect()
-    con.execute("SET memory_limit='4GB'; SET threads=4; SET preserve_insertion_order=false")
+    con.execute("SET memory_limit='1GB'; SET threads=2; SET preserve_insertion_order=false")
     con.execute(f"SET temp_directory='{dest.parent / 'history.tmp'}'")
     names = ", ".join(f"'{f}'" for f in files)
     tmp = dest.with_suffix(".building")
@@ -101,10 +104,21 @@ def pack(files: list[Path], days: list[date], dest: Path) -> dict:
         "CREATE TABLE history (crs TEXT, hm TEXT, toc TEXT, headcode TEXT, days BLOB, "
         "PRIMARY KEY (crs, hm, toc, headcode)) WITHOUT ROWID"
     )
-    cur = con.execute(f"""
-        SELECT crs, hm, toc, headcode, list(datediff('day', DATE '{days[0]}', day)), list(late), list(why)
-        FROM read_parquet([{names}]) WHERE headcode IS NOT NULL GROUP BY ALL HAVING count(*) >= {MIN_DAYS}""")
     at = {(d - days[0]).days: i for i, d in enumerate(days)}
+    # a part of the stations at a time: lists of every train at once need 4 GB
+    n = sum(_pack_part(con, out, names, days[0], at, k) for k in range(PARTS))
+    out.commit()
+    out.close()
+    con.close()
+    os.replace(tmp, dest)
+    return {"trains_and_stops": n, "days": len(days)}
+
+
+def _pack_part(con, out: sqlite3.Connection, names: str, first: date, at: dict, part: int) -> int:
+    cur = con.execute(f"""
+        SELECT crs, hm, toc, headcode, list(datediff('day', DATE '{first}', day)), list(late), list(why)
+        FROM read_parquet([{names}]) WHERE headcode IS NOT NULL AND hash(crs) % {PARTS} = {part}
+        GROUP BY ALL HAVING count(*) >= {MIN_DAYS}""")
     n = 0
     while rows := cur.fetchmany(20_000):
         ready = []
@@ -119,11 +133,7 @@ def pack(files: list[Path], days: list[date], dest: Path) -> dict:
             ready.append((crs, hm, toc, hc, zlib.compress(raw, 9)))
         out.executemany("INSERT INTO history VALUES (?,?,?,?,?)", ready)
         n += len(ready)
-    out.commit()
-    out.close()
-    con.close()
-    os.replace(tmp, dest)
-    return {"trains_and_stops": n, "days": len(days)}
+    return n
 
 
 SAME_TRAIN_MIN = 10  # a train moved by no more than this is still that train

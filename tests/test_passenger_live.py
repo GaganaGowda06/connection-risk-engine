@@ -191,7 +191,12 @@ def test_a_late_start_says_that_trains_are_missing(live, tmp_path, monkeypatch):
     live.commit()
     monkeypatch.setattr(A, "BOARD", tmp_path / "live.sqlite")
     monkeypatch.setattr(A, "_local", type("L", (), {})())
-    assert A.partial(E("12:00")) and not A.partial(E("12:00") + 86400)
+    assert A.partial(E("12:00"))
+    # nights that come in without a silence
+    quiet = [E("00:00") // 60 + n + m for n in (0, 1440) for m in range(0, 200, 5)]
+    live.con.executemany("INSERT OR IGNORE INTO minutes VALUES (?)", [(m,) for m in quiet])
+    live.commit()
+    assert not A.partial(E("12:00") + 86400)
     live.con.execute("UPDATE meta SET v = ? WHERE k = 'since'", (str(E("00:30") - 3600),))
     live.commit()
     assert not A.partial(E("12:00"))  # half past midnight in the UK, before the timetable comes
@@ -243,10 +248,10 @@ def test_nothing_connects_to_the_live_feed_by_accident(module, monkeypatch, caps
     assert "--go-live" in capsys.readouterr().err
 
 
-def test_a_part_that_stops_is_started_again_and_a_refused_one_is_not(tmp_path):
+def test_a_part_that_stops_is_started_again_and_a_refused_one_only_later(tmp_path):
     f = tmp_path / "n"
     again = f"open({str(f)!r}, 'a').write('x')"
-    stop, _ = RUN.keep_running({"a": [sys.executable, "-c", again], "b": [sys.executable, "-c", again.replace("'x'", "'y'") + "; raise SystemExit(2)"]}, threading.Event(), 0.05)  # fmt: skip
+    stop, _ = RUN.keep_running({"a": [sys.executable, "-c", again], "b": [sys.executable, "-c", again.replace("'x'", "'y'") + "; raise SystemExit(2)"]}, threading.Event(), 0.05, 60)  # fmt: skip
     for _ in range(100):
         if f.exists() and f.read_text().count("x") >= 2 and "y" in f.read_text():
             break

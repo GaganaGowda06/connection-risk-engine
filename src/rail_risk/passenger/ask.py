@@ -378,7 +378,10 @@ def _arrive(s: Asked, t: dict) -> str:
 def _option(x: dict) -> str:
     via = f", changing at {x['hub']['name']}" if x["hub"] else ""
     when = (x["trip"] or {}).get("likely") or x["arrival"]["expected"] or x["arrival"]["planned"]
-    return f"the {_hm(x['departure']['planned'])} {' then '.join(x['operators'])} train{via}, arriving about {_hm(when)}"
+    end = f"arriving about {_hm(when)}"
+    if x["trip"] and not x["trip"].get("likely"):
+        end = f"due {_hm(when)}, but only if you make a tight change"
+    return f"the {_hm(x['departure']['planned'])} {' then '.join(x['operators'])} train{via}, {end}"
 
 
 def _switch(s: Asked) -> tuple[str, dict | None]:

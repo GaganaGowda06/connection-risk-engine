@@ -212,6 +212,7 @@ def test_the_app_can_be_installed_and_loads_nothing_from_elsewhere(client):
     )
     assert "default-src 'self'" in r.headers["content-security-policy"]
     text = "".join((STATIC / f).read_text() for f in ("index.html", "app.js", "more.js", "sw.js"))
+    text = re.sub(r'<a [^>]*href="https://[^"]*"', "", text)  # a link loads nothing until pressed
     assert not re.search(r"""(src|href|fetch\(|import)\s*[=(]?\s*["']https?://""", text)
     assert "innerHTML" not in text and "eval(" not in text
     # every file the service worker keeps has to exist, or it never installs

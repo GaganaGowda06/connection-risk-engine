@@ -27,8 +27,8 @@ def test_compose_mounts_state_read_only_and_takes_credentials_from_env_file_only
     api, legacy_api, legacy_ui, capture = (
         svc[k] for k in ("api", "legacy-api", "legacy-ui", "capture")
     )
-    # the default service is the Stage 6 network service, with no profile
-    assert api["build"]["target"] == "serve" and "profiles" not in api
+    # the Stage 6 network service starts by its name, and never beside another profile
+    assert api["build"]["target"] == "serve" and api["profiles"] == ["api"]
     assert api["command"] == ["sh", "/app/serve_entry.sh"]
     entry = (ROOT / "scripts" / "serve_entry.sh").read_text()
     assert "--no-replay" in entry and "/app/data/sample/state_oot/state.sqlite" in entry
@@ -44,4 +44,8 @@ def test_compose_mounts_state_read_only_and_takes_credentials_from_env_file_only
     for name in ("api", "legacy-api", "legacy-ui"):
         assert "env_file" not in svc[name]
     flat = (ROOT / "docker-compose.yml").read_text().lower()
-    assert "password" not in flat and "apikey" not in flat
+    # a secret may only be named, never written
+    assert "password" not in flat.replace(
+        "rail_rdm_darwin_password: ${rail_rdm_darwin_password:-}", ""
+    )
+    assert "apikey" not in flat

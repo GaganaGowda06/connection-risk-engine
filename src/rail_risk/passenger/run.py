@@ -28,10 +28,11 @@ from rail_risk.passenger.records import seed
 
 TIMETABLE = "data/interim/passenger/timetable.sqlite"  # days to come, when it has been built
 LIVE_BOARD = "data/interim/passenger/live.sqlite"
-REFUSED = 2  # a part that says this has nothing to gain from another try
+REFUSED = 2  # a part that says this has nothing to gain from trying again soon
+REFUSED_WAIT_S = 300.0
 
 
-def keep_running(parts: dict[str, list[str]], done: threading.Event, wait_s: float = 5.0) -> list:
+def keep_running(parts: dict[str, list[str]], done: threading.Event, wait_s: float = 5.0, refused_s: float = REFUSED_WAIT_S) -> list:  # fmt: skip
     """Each part in its own process, started again if it stops, a little later every time."""
     running: dict[str, subprocess.Popen] = {}
 
@@ -41,9 +42,10 @@ def keep_running(parts: dict[str, list[str]], done: threading.Event, wait_s: flo
             began = time.monotonic()
             running[name] = subprocess.Popen(args)  # noqa: S603  (our own modules)
             code = running[name].wait()
-            if done.is_set() or code == REFUSED:
+            if done.is_set():
                 return
-            wait = wait_s if time.monotonic() - began > 300 else min(wait * 2, 300)
+            # a refused sign-in can be the other side's trouble, so it is tried again, but slowly
+            wait = refused_s if code == REFUSED else wait_s if time.monotonic() - began > 300 else min(wait * 2, 300)  # fmt: skip
             print(f"{name} stopped ({code}), starting again in {wait:.0f} s", file=sys.stderr)
             done.wait(wait)
 
@@ -62,9 +64,18 @@ def keep_running(parts: dict[str, list[str]], done: threading.Event, wait_s: flo
     return [stop, running]
 
 
+def site(args) -> None:
+    """No log of requests: it would hold visitors' addresses beside where they are going."""
+    uvicorn.run("rail_risk.passenger.api:app", host=args.host, port=args.port,
+                workers=args.workers, access_log=False, server_header=False)  # fmt: skip
+
+
 def serve_live(args) -> None:
+    public = os.environ.get("RAIL_SITE", "").startswith("https://")
+    if public and not (os.environ.get("RAIL_OPERATED_BY") and os.environ.get("RAIL_CONTACT")):
+        sys.exit("A public site has to say who runs it: set RAIL_OPERATED_BY and RAIL_CONTACT.")
     os.environ["RAIL_CLOCK"] = "live"
-    if not os.environ.get("RAIL_SITE", "").startswith("https://"):  # not on a public site yet
+    if not public:  # the timetable of days to come is not for a public site yet
         os.environ.setdefault("RAIL_TIMETABLE", TIMETABLE)
     board = os.environ.setdefault("RAIL_BOARD", LIVE_BOARD)
     os.environ.setdefault("RAIL_LEDGER", "")  # the recorded forecasts are of other days
@@ -73,7 +84,7 @@ def serve_live(args) -> None:
     parts["records"] = [*me, "rail_risk.passenger.records", "nightly"]
     own = "127.0.0.1" if args.host == "0.0.0.0" else args.host  # noqa: S104
     parts["watch"] = [*me, "rail_risk.passenger.watch", "--site", f"http://{own}:{args.port}"]
-    if os.environ.get("RAIL_SITE", "").startswith("https://"):
+    if public:
         parts["alerts"] = [*me, "rail_risk.passenger.push"]
     seed()
     # uvicorn sends itself the stop signal again once it has closed, which would end this process
@@ -81,9 +92,7 @@ def serve_live(args) -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     stop, _ = keep_running(parts, threading.Event())
     try:
-        uvicorn.run(
-            "rail_risk.passenger.api:app", host=args.host, port=args.port, workers=args.workers
-        )
+        site(args)
     finally:
         stop()
 
@@ -117,7 +126,7 @@ def main() -> None:
         RAIL_REPLAY_ANCHOR=str(time.time() - skip / args.speed),
         RAIL_REPLAY_SPEED=str(args.speed),
     )
-    uvicorn.run("rail_risk.passenger.api:app", host=args.host, port=args.port, workers=args.workers)
+    site(args)
 
 
 if __name__ == "__main__":

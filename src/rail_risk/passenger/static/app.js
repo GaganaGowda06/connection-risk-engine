@@ -63,6 +63,7 @@ function showMode(f, kept) {
   // an answer kept from earlier must not turn the clock back
   if (!kept || !clock) clock = { at: Date.parse(f.now), got: performance.now() };
   modeBar.hidden = f.mode === "live";
+  document.querySelectorAll(".credit").forEach((x) => { x.hidden = !!f.made_up; }); // made-up trains come from nobody
   modeBar.dataset.label = f.label || "";
   tick();
   alertBar.hidden = !f.stale && !kept && !f.partial;
@@ -330,16 +331,21 @@ const long = (a, z) => {
 };
 const pastText = (p) => `Worked on ${p.made} of the last ${p.days} ${p.day_kind}s`;
 export const maybe = (promise) => promise.catch((e) => { if (e instanceof Problem) return null; throw e; });
+// the same, where saying nothing would look like "there is no other way"
+const others = (ask) => get("options", ask).catch((e) => { if (e instanceof Problem) return { failed: true }; throw e; });
 export const offerLink = (x, from, to) => (x.hub
   ? `#/change?${new URLSearchParams({ inbound: x.rids[0], outbound: x.rids[1], hub: x.hub.crs, from, to })}`
   : `#/train/${x.rids[0]}?${new URLSearchParams({ from, to })}`);
 const ticketTone = { accepted: "go", ask: "care", check: "soft" };
 const ticketLine = (t) => h("span", { class: `small ${ticketTone[t.code]}` }, t.text);
 
+// a journey whose change will probably be missed has no likely end, and must not look as if it had
+export const arriving = (x) => (x.trip && !x.trip.likely ? `due ${hm(best(x.arrival))}, but only if you make a tight change` : `arriving about ${hm(x.trip?.likely || best(x.arrival))}`);
+
 // one other way to travel: when it leaves, when it is likely to arrive, and whether the ticket is good
 function offer(x, from, to) {
   return h("li", {},
-    h("a", { href: offerLink(x, from, to) }, h("b", {}, timeOf(x.departure)), ` arriving about ${hm(x.trip?.likely || best(x.arrival))}`),
+    h("a", { href: offerLink(x, from, to) }, h("b", {}, timeOf(x.departure)), ` ${arriving(x)}`),
     h("span", { class: "small soft" }, x.operators.join(", then "), x.hub && `, changing at ${x.hub.name}`, platform(x.departure) && `, ${platform(x.departure).replace("Platform", "platform")}`),
     ticketLine(x.ticket));
 }
@@ -348,6 +354,7 @@ const ruleLink = (r) => h("p", { class: "small soft" }, "From ", h("a", { href: 
 
 // stay, switch, or what to take when the train is cancelled
 function choice(o) {
+  if (o?.failed) return h("section", { class: "card" }, h("h3", {}, "Other trains"), h("p", {}, "We couldn't work out what else you could take. Search again in a moment, or ask station staff."));
   const a = o?.advice;
   if (!a || a.say === "too_early") return null;
   const [from, to] = [o.from.crs, o.to.crs];
@@ -389,6 +396,7 @@ function trainRow(t, from, to, instead, slow) {
     t.why?.text && h("span", { class: "small wide" }, `Because of ${t.why.text}`),
     h("span", { class: "small soft wide" }, t.operator, t.number && `, train ${t.number}`, t.coaches && `, ${t.coaches} coaches`),
     t.record && X.recordLine(t.record)),
+    instead?.failed && h("p", { class: "small" }, "We couldn't work out what to take instead. Open this train to try again."),
     instead?.advice?.pick && h("div", { class: "instead" }, h("b", { class: "small" }, "Take this instead"), h("ul", { class: "nexts" }, offer(instead.advice.pick, from, to))));
 }
 
@@ -399,7 +407,7 @@ async function search(q) {
   await live(async () => {
     const [d, c, s] = await Promise.all([get("trains", ask), get("changes", ask), maybe(get("status"))]);
     const lost = d.trains.filter((t) => t.departure.status === "cancelled" || t.arrival.status === "cancelled").slice(0, 3);
-    const instead = await Promise.all(lost.map((t) => maybe(get("options", { from: ask.from, to: ask.to, mine: t.rid }))));
+    const instead = await Promise.all(lost.map((t) => others({ from: ask.from, to: ask.to, mine: t.rid })));
     return { d, c, s, instead: Object.fromEntries(lost.map((t, i) => [t.rid, instead[i]])) };
   }, ({ d, c, s, instead }) => {
     document.title = `${d.from.name} to ${d.to.name}`;
@@ -606,7 +614,7 @@ async function train(rid, q) {
   here = { mine: rid, from, to };
   await live(async () => {
     const mine = { mine: rid, from, to };
-    const [t, o, c] = await Promise.all([get(`train/${encodeURIComponent(rid)}`, { to }), from && to ? maybe(get("options", mine)) : null, from && to ? maybe(get("claim", mine)) : null]);
+    const [t, o, c] = await Promise.all([get(`train/${encodeURIComponent(rid)}`, { to }), from && to ? others(mine) : null, from && to ? maybe(get("claim", mine)) : null]);
     return { t, o, c };
   }, ({ t, o, c }) => {
     const end = t.calls.at(-1);
@@ -660,7 +668,7 @@ async function change(q) {
   here = mine;
   await live(async () => {
     const both = ask.from && ask.to;
-    const [c, o, owed] = await Promise.all([get("change", ask), both ? maybe(get("options", mine)) : null, both ? maybe(get("claim", mine)) : null]);
+    const [c, o, owed] = await Promise.all([get("change", ask), both ? others(mine) : null, both ? maybe(get("claim", mine)) : null]);
     return { c, o, owed };
   }, ({ c, o, owed }) => {
     const p = c.chance_of_making_it;
@@ -785,8 +793,29 @@ async function alertsOn(ask) {
 
 export async function alertsOff() {
   const a = store.get("alerts");
+  if (a) store.set("stopping", [...(store.get("stopping") || []), a.id].slice(-10));
   store.set("alerts", null);
-  if (a) await fetch(`/api/alerts/${a.id}`, { method: "DELETE" }).catch(() => null);
+  await stopAlerts();
+}
+
+// Alerts turned off with no signal are still on at the server, so it is told when there is one again.
+async function stopAlerts() {
+  for (const id of store.get("stopping") || []) {
+    const r = await fetch(`/api/alerts/${id}`, { method: "DELETE" }).catch(() => null);
+    if (!r?.ok) return false;
+    const left = (store.get("stopping") || []).filter((x) => x !== id);
+    store.set("stopping", left.length ? left : null);
+  }
+  return true;
+}
+
+export async function clearAll() {
+  await alertsOff();
+  const stopping = store.get("stopping");
+  try { localStorage.clear(); sessionStorage.clear(); } catch { /* a private window kept nothing */ }
+  store.set("stopping", stopping);
+  askClear.click(); // the conversation can name a ticket
+  await globalThis.caches?.delete("answers");
 }
 
 // the words come from the server, so a closed phone and this page say the same
@@ -865,7 +894,7 @@ async function about() {
     h("p", {}, "The signal has four settings: 90% or more, 70% to 89%, 40% to 69%, and under 40%."),
     h("p", {}, h("a", { href: "#/scorecard" }, "See how often it was right"), "."),
     h("h2", {}, "Arrival forecast"),
-    h("p", {}, "On a change page it is for the station where you change. On a train page it covers 25 routes, and is worked out 60 and 15 minutes before arrival. The range is set so that about 8 arrivals in 10 fall inside it."),
+    h("p", {}, "On a change page it is for the station where you change.", s.model_runs.arrival && " On a train page it covers 25 routes, and is worked out 60 and 15 minutes before arrival.", " It is our own estimate, beside the time in National Rail's feed. The range is set so that about 8 arrivals in 10 fall inside it."),
     h("p", {}, "Other trains, and any range with no model behind it, use the time in the live feed and how far arrivals have landed from it on past days."),
     h("h2", {}, "Whole journey and other trains"),
     h("p", {}, "The whole-journey time counts what happens if you miss the change. We only suggest switching when the other train should still get you there at least 5 minutes sooner on a bad run."),
@@ -875,18 +904,45 @@ async function about() {
     h("h2", {}, "Be there by"),
     h("p", {}, "This looks for the latest journey that still gets you there with the chance you asked for. It allows for late trains, missed changes and last-minute cancellations. On days with a lot of disruption the real chance is a little lower than we say."),
     h("h2", {}, "Following a journey"),
-    h("p", {}, "We look again every 20 seconds and tell you once if your train is cancelled, your change is lost, or another way should get you there at least 5 minutes sooner even on a bad run. The journey is kept in this browser and nowhere else."),
+    h("p", {}, "We look again every 20 seconds and tell you once if your train is cancelled, your change is lost, or another way should get you there at least 5 minutes sooner even on a bad run. The journey is kept in this browser. If you turn on alerts, our server keeps it too, until you arrive or for 12 hours at most."),
     h("h2", {}, "A train's record"),
     h("p", {}, "We look up the same train, by company, train number and time, on earlier weekdays, Saturdays or Sundays that we have. On time means it got in less than 5 minutes late. There are gaps in our days, so the counts are of the days we have and not of every day."),
     h("h2", {}, "Reasons"),
     h("p", {}, "The reason is the one the train company put in the live feed, in National Rail's wording from 2016. Some newer reasons have no wording there, and then we say so."),
     h("h2", {}, "Your device"),
-    h("p", {}, "Saved journeys, recent searches and the last times you saw stay on this device. If you turn on alerts for a journey, we keep that journey and your browser's alert address until you arrive. Your location is only used here, to find the nearest station, and is never sent to us. With no signal you see the last times we had, marked with when that was."),
+    h("p", {}, "Saved journeys, recent searches and the last times you saw stay on this device. If you turn on alerts for a journey, we keep that journey and your browser's alert address until you arrive. Your location is only used here, to find the nearest station, and is never sent to us. With no signal you see the last times we had, marked with when that was. ", h("a", { href: "#/privacy" }, "Privacy, in full"), "."),
     h("h2", {}, "Questions"),
     h("p", {}, "Answers come from the same train data as the pages. Your question isn't stored. It can't see your booking or your ticket."),
     h("h2", {}, "What it doesn't do"),
     h("p", {}, `It covers one change, at ${s.connection_hubs.length} stations. It doesn't sell tickets, and it isn't run by a train company. Check with station staff before you rely on it.`),
-    h("p", { class: "small soft" }, `Model versions: arrival ${s.model_runs.arrival.slice(0, 8)}, change ${s.model_runs.connection.slice(0, 8)}.`)]);
+    h("h2", {}, "Where the data comes from"),
+    h("ul", {}, h("li", {}, away("https://www.nationalrail.co.uk/", "Powered by National Rail Enquiries"), ": live trains, and the time to allow at each station. National Rail doesn't run or endorse this site."),
+      h("li", {}, "Station names and places: ", away("https://github.com/davwheat/uk-railway-stations", "uk-railway-stations"), ", under the ", away("https://opendatacommons.org/licenses/odbl/1-0/", "Open Database Licence"), ", joined to NaPTAN. Contains public sector information licensed under the ", away("https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/", "Open Government Licence v3.0"), "."),
+      h("li", {}, "Past days: ", away("https://ilovetrains.co.uk/", "the community Darwin archive"), ".")),
+    h("p", { class: "small soft" }, `Model versions: ${s.model_runs.arrival ? `arrival ${s.model_runs.arrival.slice(0, 8)}, ` : ""}change ${s.model_runs.connection.slice(0, 8)}.`)]);
+}
+
+const away = (href, words) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, words);
+
+async function privacy() {
+  document.title = "Privacy";
+  await live(() => get("status"), ({ run_by: who }) => [
+    h("h1", {}, "Privacy"),
+    h("p", {}, "There's no account, no advertising and no tracking. This page says what is used, why, and for how long."),
+    h("h2", {}, "Who runs this site"),
+    who.name && who.contact ? h("p", {}, `${who.name}. Write to `, who.contact.includes("@") ? h("a", { href: `mailto:${who.contact}` }, who.contact) : who.contact, " about anything on this page.")
+      : h("p", { class: "note" }, "This is a test copy, and nobody has been named for it yet."),
+    h("h2", {}, "What stays on your device"),
+    h("p", {}, "Saved journeys, recent searches, demo tickets, your railcard choice and the last times you saw. They are kept so that the site works the way you left it, until you remove them. ", h("a", { href: "#/saved" }, "Saved"), " has a button that clears them all. If you press the location button, your phone works out the nearest station itself, and your position is never sent to us."),
+    h("h2", {}, "What our server uses"),
+    h("ul", {}, h("li", {}, h("b", {}, "Your internet address. "), "It is needed to answer you, and is counted for up to an hour, in memory only, so that nobody can overload the site. We keep no log of who asked for what. Our reason in law is a legitimate interest: keeping the site running and safe."),
+      h("li", {}, h("b", {}, "What you search for or ask. "), "It is used to answer you and isn't stored. When you ask about a demo ticket, the ticket's journey and price go with the question, and aren't stored either. The same reason in law applies."),
+      h("li", {}, h("b", {}, "Alerts, only if you turn them on. "), "We keep the journey and the alert address your browser gives us until you arrive, turn alerts off, or 12 hours have passed. Our reason in law is your consent, and you can take it back at any time by turning alerts off.")),
+    h("h2", {}, "Who else is involved"),
+    h("p", {}, "The company that hosts the server. For alerts, the maker of your browser (Google, Apple, Mozilla or Microsoft) carries the message, which is sealed so that only your browser can read it. They may handle it outside the UK. We give or sell nothing to anybody else."),
+    h("h2", {}, "Your rights"),
+    h("p", {}, "You can ask to see, correct, delete or limit what we hold about you, to have a copy of it, or object to its use. We usually can't tell which alert is yours, so turning alerts off on your device is the quickest way to delete it. No decision about you is made by a computer here."),
+    h("p", {}, "If you're unhappy with how we handle it, you can complain to the ", away("https://ico.org.uk/make-a-complaint/", "Information Commissioner's Office"), ".")]);
 }
 
 async function scorecard() {
@@ -1007,7 +1063,8 @@ const askPage = h("section", { class: "ask", "aria-label": "Ask about your train
     h("div", {}, h("h1", {}, "Ask"), askNote), askClear),
   askScroll,
   h("div", { class: "asker" }, askTry,
-    h("form", { onsubmit: (e) => { e.preventDefault(); ask(askBox.value.trim()); } }, h("label", { for: "ask", class: "sr" }, "Your question"), askBox, h("button", { type: "submit", "aria-label": "Send" }, icon("send")))));
+    h("form", { onsubmit: (e) => { e.preventDefault(); ask(askBox.value.trim()); } }, h("label", { for: "ask", class: "sr" }, "Your question"), askBox, h("button", { type: "submit", "aria-label": "Send" }, icon("send"))),
+    h("p", { class: "small askcredit" }, h("a", { class: "credit", href: "https://www.nationalrail.co.uk/", target: "_blank", rel: "noopener noreferrer" }, "Powered by National Rail Enquiries"))));
 let chat = {}; // the journey the conversation is about, kept while other pages are looked at
 let chatAbout = "";
 let choices = []; // tickets to choose from, when we asked which one
@@ -1117,9 +1174,9 @@ function route(e) {
   document.body.classList.toggle("asking", path === "/ask");
   const root = TABS.some(([p]) => p === path);
   backButton.hidden = root;
-  shareButton.hidden = root || path === "/scorecard" || path === "/about";
+  shareButton.hidden = root || ["/scorecard", "/about", "/privacy"].includes(path);
   // a journey's own pages belong to Plan
-  const tab = root ? path : ["/about", "/scorecard", "/network"].includes(path) ? "/saved" : ["/ticket", "/book", "/book/check", "/season"].includes(path) ? "/tickets" : "/";
+  const tab = root ? path : ["/about", "/privacy", "/scorecard", "/network"].includes(path) ? "/saved" : ["/ticket", "/book", "/book/check", "/season"].includes(path) ? "/tickets" : "/";
   [...tabs.querySelectorAll("a")].forEach((a) => { if (a.getAttribute("href") === `#${tab}`) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   if (path === "/search") search(q);
   else if (path.startsWith("/train/")) train(path.slice(7), q);
@@ -1141,10 +1198,13 @@ function route(e) {
   else if (path === "/saved") X.savedPage();
   else if (path === "/ask") askAbout(...from);
   else if (path === "/about") about();
+  else if (path === "/privacy") privacy();
   else if (path === "/scorecard") scorecard();
   else home();
 }
 addEventListener("hashchange", route);
+addEventListener("online", stopAlerts);
+stopAlerts();
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake?.(); });
 document.querySelector(".skip").addEventListener("click", (e) => { e.preventDefault(); main.focus(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* a private window: the site works without it */ });

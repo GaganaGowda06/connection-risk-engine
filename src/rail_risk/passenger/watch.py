@@ -2,8 +2,9 @@
 
     python -m rail_risk.passenger.watch --site http://127.0.0.1:8020
 
-Each change goes to logs/passenger_alerts.log, or to RAIL_WATCH_LOG, and on a Mac to a
-notification. A fault has to last two looks, so a restart that takes seconds stays quiet.
+Each change goes to logs/passenger_alerts.log, or to RAIL_WATCH_LOG, on a Mac to a notification,
+and as plain text to RAIL_WATCH_URL when that is set, such as a private topic at ntfy.sh. A fault
+has to last two looks, so a restart that takes seconds stays quiet.
 """
 
 import argparse
@@ -20,6 +21,7 @@ import httpx
 LOG = Path(os.environ.get("RAIL_WATCH_LOG", "logs/passenger_alerts.log"))
 SLOW_S = 2.0  # GOAL.md test 9
 MIN_FREE_GB = 3
+OUTSIDE = os.environ.get("RAIL_WATCH_URL", "")
 EVERY_S = 60
 
 
@@ -67,6 +69,11 @@ def tell(words: list[str], log: Path = LOG) -> None:
     with log.open("a") as f:
         f.writelines(f"{at} {w}\n" for w in words)
     print("\n".join(words), file=sys.stderr, flush=True)
+    if OUTSIDE:
+        try:
+            httpx.post(OUTSIDE, content="\n".join(words).encode(), timeout=10).raise_for_status()
+        except httpx.HTTPError as e:  # the address is a secret, so only the kind of error is said
+            print(f"The message could not be sent out ({type(e).__name__}).", file=sys.stderr)
     if sys.platform == "darwin":
         script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run"  # noqa: E501
         cmd = ["/usr/bin/osascript", "-e", script, " ".join(words)[:200], "Train site"]

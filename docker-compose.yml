@@ -14,6 +14,8 @@ name: connection-risk
 
 services:
   api:
+    # started by its name, and never beside another profile such as the hosted site
+    profiles: [api]
     # Stage 6 network service (the default): the engine and the API in one process. It replays archive hours in message-time
     # order and answers /risk, /connection, /inbound, /health from the committed state. A killed
     # container restarts by policy and resumes from the last committed hour.
@@ -96,8 +98,8 @@ services:
 
   # The passenger site. On a computer it replays a recorded day:
   #   docker compose --profile site up --build site            # http://127.0.0.1:8020
-  # On a server, with the domain's address pointing at it and the feed's keys in .env:
-  #   RAIL_DOMAIN=example.org docker compose --profile hosted up -d --build
+  # On a server, with the domain's address pointing at it and .env filled in:
+  #   docker compose --profile hosted up -d --build
   # infra/HOSTING.md has the steps. The hosted one connects to the live feed.
   site: &site
     profiles: [site]
@@ -134,11 +136,15 @@ services:
     <<: *site
     profiles: [hosted]
     ports: []
-    env_file:
-      - path: .env
-        required: false
+    # only what the site needs from .env, and not the other keys kept there
     environment:
       <<: *site-env
+      RAIL_RDM_DARWIN_USER: ${RAIL_RDM_DARWIN_USER:-}
+      RAIL_RDM_DARWIN_PASSWORD: ${RAIL_RDM_DARWIN_PASSWORD:-}
+      RAIL_RDM_DARWIN_GROUP: ${RAIL_RDM_DARWIN_GROUP:-}
+      RAIL_OPERATED_BY: ${RAIL_OPERATED_BY:-}
+      RAIL_CONTACT: ${RAIL_CONTACT:-}
+      RAIL_WATCH_URL: ${RAIL_WATCH_URL:-}
       RAIL_BOARD: /app/live/live.sqlite
       RAIL_SITE: https://${RAIL_DOMAIN:-localhost}
       # what grows every night starts as a copy of the built files

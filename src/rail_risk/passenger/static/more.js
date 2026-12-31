@@ -1,7 +1,7 @@
 // The app's other pages: saved journeys, station boards, how a route usually runs, the last way
 // home and trouble across the network. Everything saved stays in this browser.
 import {
-  Problem, alertsOff, best, busList, busNote, chanceChip, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platform, shortState, stateOf, stationField, store, timeOf, wakeNow,
+  Problem, best, busList, busNote, chanceChip, clearAll, dated, get, go, h, hm, icon, live, main, maybe, mins, nowMs, offerLink, percent, platform, say, shortState, stateOf, stationField, store, timeOf, wakeNow,
 } from "./app.js";
 
 // ---- what is kept on this device
@@ -263,13 +263,15 @@ export async function savedPage() {
     r.length > 0 && [h("h2", {}, "Recent searches"), h("ul", { class: "links" }, r.map((x) => h("li", {}, h("a", { href: link("search", x) }, `${x.from.name} to ${x.to.name}`))))],
     installCard(),
     h("p", { class: "small soft" }, "This is kept on this device and nowhere else. There's no account. Alerts for a journey are the one exception, and only until you arrive."),
-    (j.length > 0 || r.length > 0 || s || f) && h("button", { type: "button", class: "plain", onclick: async () => {
-      for (const k of ["journeys", "recent", "station", "follow", "keep"]) store.set(k, null);
-      await alertsOff();
-      await globalThis.caches?.delete("answers");
+    h("p", { class: "small" }, "Clearing removes your saved journeys, searches, station, railcard and demo tickets from this device, and turns alerts off. It can't be undone."),
+    h("button", { type: "button", class: "plain", onclick: async (e) => {
+      const b = e.currentTarget;
+      if (!b.dataset.sure) { b.dataset.sure = "1"; b.textContent = "Press again to clear everything"; return; }
+      await clearAll();
       wakeNow();
+      say("Everything saved on this device has been cleared.");
     } }, "Clear everything saved"),
-    h("h2", {}, "More"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/network" }, "Trouble across the network now")), h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")))]);
+    h("h2", {}, "More"), h("ul", { class: "links" }, h("li", {}, h("a", { href: "#/network" }, "Trouble across the network now")), h("li", {}, h("a", { href: "#/scorecard" }, "How often our chances were right")), h("li", {}, h("a", { href: "#/about" }, "Where the numbers come from")), h("li", {}, h("a", { href: "#/privacy" }, "Privacy")))]);
 }
 
 // ---- the nearest stations, worked out here so that the position is never sent

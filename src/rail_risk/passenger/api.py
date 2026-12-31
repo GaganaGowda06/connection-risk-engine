@@ -7,6 +7,7 @@ UK local time with its offset. A number the models did not produce is never fill
 with the reason.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -69,8 +70,12 @@ LOOK_BACK_S = 2 * 3600  # a train planned this long ago may still be about to le
 TIMETABLE_AFTER_S = 45 * 60  # a day's timetable starts to come in about an hour after midnight
 OVERDUE_S = 300  # past its expected time by this much with no report, a train may have gone
 PER_MINUTE = int(
-    os.environ.get("RAIL_REQUESTS_PER_MINUTE", "300")
-)  # from one address; 0 is no limit
+    os.environ.get("RAIL_REQUESTS_PER_MINUTE", "900")
+)  # from one address; 0 is no limit. An open page asks about 9 times, and a phone network or a
+# station's wifi can put a hundred people behind one address
+OPERATED_BY = os.environ.get("RAIL_OPERATED_BY", "")  # who runs this site, for the privacy page
+CONTACT = os.environ.get("RAIL_CONTACT", "")  # where they can be written to
+QUIET_MIN = 15  # a silence this long in the night can have lost part of a day's timetable
 STATIC = Path(__file__).parent / "static"
 OPERATORS = {
     "AW": "Transport for Wales", "CC": "c2c", "CH": "Chiltern Railways", "CS": "Caledonian Sleeper",
@@ -84,16 +89,27 @@ OPERATORS = {
     "TW": "Tyne and Wear Metro", "SJ": "Sheffield Supertram", "NY": "North Yorkshire Moors Railway",
 }  # fmt: skip
 
-app = FastAPI(title="Passenger API", version="1.0")
+# no /docs: its page loads scripts from elsewhere, on the address where tickets are kept
+app = FastAPI(title="Passenger API", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
 _local = threading.local()
 
 
 _asked: dict = {"minute": 0, "by": {}}
 
 
+def visitor(address: str) -> str:
+    """One home or phone holds a whole /64 of the newer addresses, so that counts as one."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    return address if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
 def too_many(address: str) -> bool:
-    """Counts requests per address in the current minute, in this process. Behind a proxy every
-    visitor has the proxy's address, so the limit belongs there and is switched off here."""
+    """Counts requests per address in the current minute, in this process and in memory only. The
+    front door passes each visitor's address on. Behind one that doesn't, set the limit to 0."""
+    address = visitor(address)
     minute = int(time.time() // 60)
     if _asked["minute"] != minute:
         _asked.update(minute=minute, by={})
@@ -114,11 +130,10 @@ async def headers(request, call_next):
     r.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
-    if not request.url.path.startswith("/docs"):
-        r.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'"
-        )
+    r.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    )
     # the site only ever asks where somebody is, and that answer stays on their phone
     r.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=(), payment=()"
     return r
@@ -257,6 +272,7 @@ def freshness(now: int) -> dict:
         "label": "Demo with made-up trains. None of these trains are real."
         if DEMO
         else clock().label(),
+        "made_up": DEMO,
         "now": iso(now),
         "last_message": iso(last),
         "data_age_min": age,
@@ -274,7 +290,17 @@ def partial(now: int) -> bool:
     midnight = datetime.fromtimestamp(now, LONDON).replace(
         hour=0, minute=0, second=0, microsecond=0
     )
-    return float(row[0]) > midnight.timestamp() + TIMETABLE_AFTER_S
+    begin = midnight.timestamp() + TIMETABLE_AFTER_S
+    return float(row[0]) > begin or quiet_night(int(begin // 60), now // 60)
+
+
+def quiet_night(begin: int, now: int) -> bool:
+    """Was there a long silence while the day's timetable was coming in? A feed that carries on
+    from where it was fills the silence in, and then this is over."""
+    end = min(now, begin + 195)  # until 4 in the morning
+    rows = board().con.execute("SELECT m FROM minutes WHERE m BETWEEN ? AND ? ORDER BY m", (begin, end))  # fmt: skip
+    at = [begin, *(m for (m,) in rows), end]
+    return any(b - a > QUIET_MIN for a, b in zip(at, at[1:], strict=False))
 
 
 def stop_state(call: dict, ev: str) -> dict:
@@ -374,6 +400,17 @@ def predictions(t: dict, now: int) -> dict:
     return {"items": [], "why_none": why}
 
 
+@app.get("/api/health")
+def health() -> JSONResponse:
+    """For a checker outside the server: 200 only while the train data is fresh and whole."""
+    try:
+        f = freshness(clock().now())
+        ok, why = not (f["stale"] or f["partial"]), f["stale_reason"] or ("some of today's trains are missing" if f["partial"] else None)  # fmt: skip
+    except (HTTPException, sqlite3.Error):
+        ok, why = False, "the train board can't be read"
+    return JSONResponse({"ok": ok, "why": why}, 200 if ok else 503)
+
+
 @app.get("/api/status")
 def status() -> dict:
     now = clock().now()
@@ -385,7 +422,11 @@ def status() -> dict:
         **out,
         "board_days": json.loads(row[0])["days"],
         "ahead": ahead_days(now),
-        "model_runs": {"arrival": AR.ARRIVAL_RUN, "connection": scorer().run_id},
+        "run_by": {"name": OPERATED_BY or None, "contact": CONTACT or None},
+        "model_runs": {
+            "arrival": AR.ARRIVAL_RUN if LEDGER is not None else None,
+            "connection": scorer().run_id,
+        },
         "connection_hubs": [{"crs": h, "name": board().station_name(h)} for h in scorer().hubs],
     }
 
@@ -743,7 +784,15 @@ def window(at: str | None, minutes: int, now: int) -> tuple[int, int, int]:
     lo = uk_time(at) if at else now
     row = board().con.execute("SELECT v FROM meta WHERE k = 'board'").fetchone()
     days = [datetime.fromisoformat(d).replace(tzinfo=LONDON) for d in json.loads(row[0])["days"]]
-    if not days[0].timestamp() <= lo < (days[-1] + timedelta(days=1)).timestamp():
+    if not days:
+        raise HTTPException(503, "The timetable is still coming in. Try again in a few minutes.")
+    end = days[-1] + timedelta(days=1)
+    if board().con.execute("SELECT 1 FROM meta WHERE k = 'since'").fetchone():
+        # live, the trains after midnight are known the evening before; the rest come in the night
+        end = end.replace(hour=G.NIGHT_ENDS)
+        if lo >= end.timestamp():
+            raise HTTPException(422, "Trains for then aren't in yet. Each day's timetable comes in overnight, by about 4 in the morning.")  # fmt: skip
+    if not days[0].timestamp() <= lo < end.timestamp():
         raise HTTPException(422, "No timetable is loaded for that time.")
     return lo, lo + minutes * 60, lo if at else lo - LOOK_BACK_S
 
@@ -1402,7 +1451,8 @@ def options(
     # one that starts on the same first train is not another choice at this station
     first = mine.split("-")[0] if mine else None
     others = [x for x in found if not x["cancelled"] and x["id"].split("-")[0] != first]
-    others.sort(key=lambda x: (x["likely"], -x["start"]["dep"]))
+    # one whose end nobody can put a time to is still a way there, and goes last
+    others.sort(key=lambda x: (x["likely"] is None, x["likely"] or 0, -x["start"]["dep"]))
     said = J.advise(me, others) if me and waiting else None
     return {
         "from": {"crs": o, "name": board().station_name(o)},

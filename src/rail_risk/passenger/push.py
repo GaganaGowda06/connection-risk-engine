@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as UrlPath
 from pydantic import BaseModel, Field
 
@@ -43,7 +43,8 @@ SERVICE_ENDINGS = (".push.apple.com", ".push.services.mozilla.com", ".notify.win
 EVERY_S = 20
 KEEP_S = 12 * 3600  # a followed journey is dropped after this, whatever happened
 TTL_S = 600  # an alert older than this is no use, so the push service drops it
-MOST_PER_PHONE, MOST = 5, 20_000
+MOST_PER_PHONE, MOST = 5, 5_000
+MOST_PER_HOUR = 60  # new journeys from one visitor, in one process
 TRIES = 8
 
 
@@ -153,6 +154,23 @@ class Follow(BaseModel):
     told: list[str] = Field(default=[], max_length=20)
 
 
+_new: dict = {"hour": 0, "by": {}}
+
+
+def too_many_new(address: str) -> bool:
+    """One visitor can't take every place. Counted in memory for the hour, and never stored."""
+    hour = int(time.time() // 3600)
+    if _new["hour"] != hour:
+        _new.update(hour=hour, by={})
+    _new["by"][address] = _new["by"].get(address, 0) + 1
+    return _new["by"][address] > MOST_PER_HOUR
+
+
+def forgotten(con: sqlite3.Connection) -> None:
+    """What was deleted also leaves the file beside the database, where it was first written."""
+    con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
+
 def add(app: FastAPI, A) -> None:
     @app.get("/api/alerts/key")
     def key() -> dict:
@@ -160,11 +178,13 @@ def add(app: FastAPI, A) -> None:
         return {"key": b64(point(site_key().public_key())) if SITE else None}
 
     @app.post("/api/alerts")
-    def follow(f: Follow) -> dict:
+    def follow(f: Follow, request: Request) -> dict:
         if not SITE:
             raise HTTPException(503, "This site can't send alerts to a closed phone.")
         if not allowed(f.phone.endpoint):
             raise HTTPException(422, "That isn't the address of a browser's push service.")
+        if too_many_new(A.visitor(request.client.host if request.client else "")):
+            raise HTTPException(429, "Too many alerts were asked for from this address. Try again in an hour.")  # fmt: skip
         try:
             p, a = unb64(f.phone.keys.p256dh), unb64(f.phone.keys.auth)
             seal(b"", p, a)
@@ -199,6 +219,7 @@ def add(app: FastAPI, A) -> None:
     def forget(ident: str = UrlPath(pattern=r"^[A-Za-z0-9_-]{20,60}$")) -> dict:
         con = store()
         n = con.execute("DELETE FROM follows WHERE id = ?", (ident,)).rowcount
+        forgotten(con)
         con.close()
         return {"removed": n}
 
@@ -217,6 +238,7 @@ def add(app: FastAPI, A) -> None:
 def sweep(A, send, con: sqlite3.Connection, wall=time.time) -> dict:
     """One look at every followed journey. An alert counts as told only once it was accepted."""
     n = {"looked": 0, "sent": 0, "ended": 0, "failed": 0}
+    before = con.total_changes
     con.execute("DELETE FROM follows WHERE until < ?", (wall(),))
     seen: dict[tuple, dict | None] = {}
     for r in con.execute("SELECT * FROM follows").fetchall():
@@ -262,6 +284,8 @@ def sweep(A, send, con: sqlite3.Connection, wall=time.time) -> dict:
         else:
             con.execute("UPDATE follows SET tries = tries + 1 WHERE id = ?", (r["id"],))
         n["sent" if got == "sent" else "failed"] += 1
+    if con.total_changes > before:
+        forgotten(con)
     return n
 
 

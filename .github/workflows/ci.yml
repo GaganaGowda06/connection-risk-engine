@@ -79,6 +79,34 @@ jobs:
           assert any(x["chance_of_making_it"] is not None for x in c), c
           PY
 
+  site-image:
+    # what a server runs: the image has to build, start with made-up trains and stay read-only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: The hosted profile starts the site and its front door, and nothing else
+        run: |
+          got=$(docker compose --profile hosted config --services | sort | tr '\n' ' ')
+          test "$got" = "front site-hosted " || { echo "$got"; exit 1; }
+      - name: The front door's settings are valid
+        run: |
+          docker run --rm -e RAIL_DOMAIN=example.org -v "$PWD/infra/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - run: docker build --target site -t rail-risk-site:ci .
+      - name: Start it with made-up trains
+        run: |
+          docker run -d --name site --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL \
+            --security-opt no-new-privileges:true -m 3g -p 8020:8020 \
+            -v "$PWD/data/sample:/app/data/sample:ro" -v "$PWD/reports:/app/reports:ro" \
+            rail-risk-site:ci python -m rail_risk.passenger.demo --host 0.0.0.0 --dir /tmp/demo
+          for i in $(seq 1 60); do curl -fs localhost:8020/api/health && break; sleep 1; done
+          curl -fs 'localhost:8020/api/changes?from=AST&to=EUS' | grep -q chance_of_making_it
+          curl -fs localhost:8020/ | grep -q 'Powered by National Rail Enquiries'
+      - name: Its log
+        if: failure()
+        run: docker logs site | tail -60
+
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

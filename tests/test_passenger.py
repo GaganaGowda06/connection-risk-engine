@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import sqlite3
 from datetime import date
 
@@ -625,11 +626,16 @@ def test_the_pages_are_served_and_load_nothing_from_outside(client):
     for f in ("/", "/app.js", "/app.css", "/icon.svg"):
         r = c.get(f)
         assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
-        assert not [
-            u
-            for u in ("http://", "https://")
-            if u in r.text.replace("http://www.w3.org/2000/svg", "")
-        ]
+        # the only outside addresses are links somebody can press: credits, licences and the ICO
+        assert set(re.findall(r"https?://[\w.-]+", r.text)) <= {
+            "http://www.w3.org",
+            "https://www.nationalrail.co.uk",
+            "https://github.com",
+            "https://opendatacommons.org",
+            "https://www.nationalarchives.gov.uk",
+            "https://ilovetrains.co.uk",
+            "https://ico.org.uk",
+        }
     js = c.get("/app.js").text
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "eval(" not in js
     assert c.get("/api/nothing").status_code == 404
