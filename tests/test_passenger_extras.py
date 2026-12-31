@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from rail_risk.ingest.mct import MctError
 from rail_risk.passenger import api as A
 from rail_risk.passenger import platforms as L
 from rail_risk.passenger import push as N
@@ -100,10 +101,22 @@ def test_a_finished_day_is_added_once(day, tmp_path):
     ]  # the last one given
 
 
-def test_extra_time_is_added_to_the_official_time_and_forgotten_afterwards(client, monkeypatch):
+def test_a_station_page_opens_without_the_change_times(client, monkeypatch):
+    c = client("08:45")
+    assert c.get("/api/board?station=BHM").json()["station"]["change_min"] == 12
+
+    def missing(*a):
+        raise MctError("not found")
+
+    monkeypatch.setattr(A, "official_minutes", missing)
+    b = c.get("/api/board?station=BHM").json()
+    assert b["trains"] and b["station"]["change_min"] is None
+    with pytest.raises(MctError):  # a change is never worked out without them
+        A.minutes_needed("BHM", "XC", "VT")
+
+
+def test_extra_time_is_added_to_the_official_time_and_forgotten_afterwards(client):
     c = client("08:20")
-    monkeypatch.setattr(A, "official_minutes", lambda *a: 12.0)
-    monkeypatch.setattr(A, "minutes_needed", lambda *a: A.official_minutes(*a) + A.EXTRA.get())
     ask = f"inbound={IN}&outbound={OUT}&hub=BHM&from=BRI&to=EUS"
     assert c.get(f"/api/change?{ask}").json()["minutes_needed"] == 12
     more = c.get(f"/api/change?{ask}&extra=5").json()
@@ -114,7 +127,6 @@ def test_extra_time_is_added_to_the_official_time_and_forgotten_afterwards(clien
     assert c.get(f"/api/change?{ask}&extra=x").json()["extra_min"] == 0
     assert c.get(f"/api/change?{ask}").json()["extra_min"] == 0
     c = client("07:50")
-    monkeypatch.setattr(A, "minutes_needed", lambda *a: A.official_minutes(*a) + A.EXTRA.get())
     found = lambda e: len(c.get(f"/api/changes?from=BRI&to=EUS{e}").json()["changes"])  # noqa: E731
     assert found("") > found("&extra=30")
 

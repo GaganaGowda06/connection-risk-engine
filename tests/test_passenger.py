@@ -145,7 +145,7 @@ def client(day, monkeypatch):
     monkeypatch.setattr(A, "scorer", FakeScorer)
     monkeypatch.setattr(A, "_trains", {})
     A._asked.update(minute=0, by={})
-    monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
+    monkeypatch.setattr(A, "official_minutes", lambda *a: 12.0)
     c = TestClient(A.app)
 
     def at(hhmm):
@@ -283,7 +283,7 @@ def test_a_route_without_a_model_gets_a_range_from_past_days(client, monkeypatch
 
 
 def test_the_change_answer_follows_the_clock(client, monkeypatch):
-    monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
+    monkeypatch.setattr(A, "official_minutes", lambda *a: 12.0)
 
     def ask(at):
         q = {"inbound": IN, "outbound": OUT, "hub": "BHM"}
