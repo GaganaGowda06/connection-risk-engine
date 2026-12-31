@@ -1,4 +1,4 @@
-// Railcards and vouchers for demo tickets. Discounts are as National Rail and railcard.co.uk gave them
+// Railcards and vouchers for tickets. Discounts are as National Rail and railcard.co.uk gave them
 // on 25 December 2026. A card gets no discount where those pages don't say it does.
 
 const THIRD = 1 / 3;
@@ -37,7 +37,7 @@ export function cardOff(id, full, { adults, children }) {
   return Math.round((Math.min(adults, c.adults) * share * c.off + Math.min(children, c.kids || 0) * (share / 2) * (c.kid || 0)) * 100) / 100;
 }
 
-const CODES = { DEMO10: (n) => n * 0.1, DEMO5: () => 5 };
+const CODES = { SAVE10: (n) => n * 0.1, SAVE5: () => 5 };
 export function voucherOff(text, left) {
   const code = text.trim().toUpperCase();
   return Object.hasOwn(CODES, code) ? { code, off: Math.min(left, Math.round(CODES[code](left) * 100) / 100) } : null;

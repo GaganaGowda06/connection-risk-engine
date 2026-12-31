@@ -24,12 +24,16 @@ from pathlib import Path
 
 from rail_risk.ingest import darwin_pport as D
 from rail_risk.logging import get_logger
+from rail_risk.passenger.board import missed_night
 from rail_risk.passenger.clock import LONDON, parse_utc
 from rail_risk.passenger.live import LiveBoard, from_json
+from rail_risk.passenger.timetable import Timetable
 
 LIVE_BOARD = Path(os.environ.get("RAIL_LIVE_BOARD", "data/interim/passenger/live.sqlite"))
 CAPTURE = Path("data/raw/darwin")
 COMMIT_S = 1.0  # how long a message can wait before readers see it
+TIMETABLE = os.environ.get("RAIL_TIMETABLE", "")  # fills a day whose list was missed
+LIST_IS_IN = 4  # by this hour, UK time, the feed has sent the day's list
 TOPIC = "prod-1010-Darwin-Train-Information-Push-Port-IIII2_0-JSON"
 BOOTSTRAP = "pkc-z3p1v0.europe-west2.gcp.confluent.cloud:9092"
 
@@ -76,6 +80,13 @@ def _without_closed(payload: dict, shut: dict[str, bool]) -> dict:
     return {**payload, "uR": kept}
 
 
+def _names() -> dict[str, str]:
+    """How stations are usually written, by their code."""
+    path = Path("data/interim/ref/stations.json")
+    rows = json.loads(path.read_text()) if path.exists() else []
+    return {r["crsCode"]: r["stationName"] for r in rows}
+
+
 class Feeder:
     """Takes messages, commits every second and forgets old days once a day."""
 
@@ -83,7 +94,11 @@ class Feeder:
         self.board, self.now = board, now
         self.committed = time.monotonic()
         self.cleaned: date | None = None
+        self.looked = 0.0
         self.stop = False
+        if TIMETABLE and Path(TIMETABLE).exists():
+            board.add_places(Timetable(Path(TIMETABLE)).places(), _names())
+            board.commit()
 
     def take(self, part: int, offset: int, payload: dict) -> None:
         self.board.take(from_json(payload), part, offset)
@@ -100,6 +115,21 @@ class Feeder:
             n = self.board.forget(t.date())
             self.board.commit()
             get_logger("feed").info("old_days_removed", rows=n)
+        if TIMETABLE and time.monotonic() - self.looked > 60 and self.now() - self.board.last < 120:
+            self.looked = time.monotonic()
+            self.fill_gaps(t)
+
+    def fill_gaps(self, t: datetime) -> int | None:
+        """Once a day, when its list should be in and wasn't received whole."""
+        con = self.board.con
+        if t.hour < LIST_IS_IN or con.execute("SELECT 1 FROM meta WHERE k = 'filled' AND v = ?", (str(t.date()),)).fetchone():  # fmt: skip
+            return None
+        if not missed_night(con, t.timestamp()) or not Path(TIMETABLE).exists():
+            return None
+        n = self.board.fill(t.date(), Timetable(Path(TIMETABLE)).runs(t.date()))
+        self.board.commit()
+        get_logger("feed").info("filled_from_timetable", trains=n)
+        return n
 
 
 def play(f: Feeder, start: int, until: int, at: int | None, speed: float, root: Path = CAPTURE) -> None:  # fmt: skip

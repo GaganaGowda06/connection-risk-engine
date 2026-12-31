@@ -7,6 +7,7 @@ UK local time with its offset. A number the models did not produce is never fill
 with the reason.
 """
 
+import ipaddress
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import sqlite3
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
@@ -33,11 +35,14 @@ from rail_risk.passenger import journeys as J
 from rail_risk.passenger import pages as G
 from rail_risk.passenger import past as H
 from rail_risk.passenger import planner as P
+from rail_risk.passenger import platforms as L
 from rail_risk.passenger import push as N
+from rail_risk.passenger import rights as W
 from rail_risk.passenger import tickets as T
 from rail_risk.passenger import timetable as TT
+from rail_risk.passenger import today as Y
 from rail_risk.passenger import turns as U
-from rail_risk.passenger.board import Board
+from rail_risk.passenger.board import Board, missed_night
 from rail_risk.passenger.clock import LONDON, Clock
 from rail_risk.passenger.score import Scorer
 from rail_risk.serving import artifacts as AR
@@ -58,6 +63,7 @@ MODELS = Path(os.environ.get("RAIL_CHANGE_MODELS", "data/interim/passenger/model
 SCORECARD = MODEL_CARD.parent / "scorecard.json"
 RID_OR_CHANGE = r"^\d{15}(-\d{15}-[A-Za-z]{3})?$"
 PAST = Path(os.environ.get("RAIL_PAST", "data/interim/passenger/past.sqlite"))
+PLATFORMS = Path(os.environ.get("RAIL_PLATFORMS", L.PLATFORMS))
 FIRST_HORIZON_MIN = 60
 OLD_TIMETABLE_DAYS = 14  # after this the page says so at the top
 # days to come. Off unless it is named: the file's licence is not settled for a public site
@@ -66,11 +72,13 @@ LATER_S = 2 * 3600  # how far past the second train to look for the next ones
 MAX_LATER, MAX_SOONER = 3, 4
 SAFER_BY = 0.1  # suggest an earlier first train when it adds at least this much
 LOOK_BACK_S = 2 * 3600  # a train planned this long ago may still be about to leave
-TIMETABLE_AFTER_S = 45 * 60  # a day's timetable starts to come in about an hour after midnight
 OVERDUE_S = 300  # past its expected time by this much with no report, a train may have gone
 PER_MINUTE = int(
-    os.environ.get("RAIL_REQUESTS_PER_MINUTE", "300")
-)  # from one address; 0 is no limit
+    os.environ.get("RAIL_REQUESTS_PER_MINUTE", "900")
+)  # from one address; 0 is no limit. An open page asks about 9 times, and a phone network or a
+# station's wifi can put a hundred people behind one address
+OPERATED_BY = os.environ.get("RAIL_OPERATED_BY", "")  # who runs this site, for the privacy page
+CONTACT = os.environ.get("RAIL_CONTACT", "")  # where they can be written to
 STATIC = Path(__file__).parent / "static"
 OPERATORS = {
     "AW": "Transport for Wales", "CC": "c2c", "CH": "Chiltern Railways", "CS": "Caledonian Sleeper",
@@ -84,16 +92,27 @@ OPERATORS = {
     "TW": "Tyne and Wear Metro", "SJ": "Sheffield Supertram", "NY": "North Yorkshire Moors Railway",
 }  # fmt: skip
 
-app = FastAPI(title="Passenger API", version="1.0")
+# no /docs: its page loads scripts from elsewhere, on the address where tickets are kept
+app = FastAPI(title="Passenger API", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
 _local = threading.local()
 
 
 _asked: dict = {"minute": 0, "by": {}}
 
 
+def visitor(address: str) -> str:
+    """One home or phone holds a whole /64 of the newer addresses, so that counts as one."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    return address if ip.version == 4 else str(ipaddress.ip_network((ip, 64), strict=False))
+
+
 def too_many(address: str) -> bool:
-    """Counts requests per address in the current minute, in this process. Behind a proxy every
-    visitor has the proxy's address, so the limit belongs there and is switched off here."""
+    """Counts requests per address in the current minute, in this process and in memory only. The
+    front door passes each visitor's address on. Behind one that doesn't, set the limit to 0."""
+    address = visitor(address)
     minute = int(time.time() // 60)
     if _asked["minute"] != minute:
         _asked.update(minute=minute, by={})
@@ -110,15 +129,17 @@ async def headers(request, call_next):
         said = {"detail": "Too many requests from this address. Wait a minute and try again."}
         r = JSONResponse(said, 429, {"Retry-After": "60"})
     else:
+        # minutes the visitor wants on top of the official time for every change
+        more = request.query_params.get("extra", "")
+        EXTRA.set(min(int(more), MOST_EXTRA) if more.isascii() and more.isdigit() else 0)
         r = await call_next(request)
     r.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
-    if not request.url.path.startswith("/docs"):
-        r.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'"
-        )
+    r.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'"
+    )
     # the site only ever asks where somebody is, and that answer stays on their phone
     r.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=(), payment=()"
     return r
@@ -164,9 +185,19 @@ def mct_table():
     return load_mct_table(MCT)
 
 
+EXTRA: ContextVar[int] = ContextVar("extra", default=0)
+MOST_EXTRA = 30
+
+
 @lru_cache(maxsize=4096)
-def minutes_needed(hub: str, arr_toc: str, dep_toc: str) -> float | None:
+def official_minutes(hub: str, arr_toc: str, dep_toc: str) -> float | None:
     return mct_lookup(mct_table(), hub, arr_toc, dep_toc)
+
+
+def minutes_needed(hub: str, arr_toc: str, dep_toc: str) -> float | None:
+    """The official time for a change, and what this visitor asked for on top of it."""
+    n = official_minutes(hub, arr_toc, dep_toc)
+    return None if n is None else n + EXTRA.get()
 
 
 def operator(toc: str) -> str:
@@ -203,8 +234,31 @@ def known_train(rid: str, now: int) -> dict | None:
         with _reading:  # visitors who ask together wait for one read and share it
             hit = held.get((BOARD, rid), _MISSING)
             if hit is _MISSING:
-                hit = held[BOARD, rid] = board().train(rid, at)
+                hit = held[BOARD, rid] = with_usual(board().train(rid, at))
     return hit
+
+
+def platforms() -> L.Platforms | None:
+    """Reopened when the nightly job has added a day."""
+    if not PLATFORMS.exists():
+        return None
+    made = (PLATFORMS, PLATFORMS.stat().st_mtime_ns)
+    if getattr(_local, "platforms_of", None) != made:
+        _local.platforms, _local.platforms_of = L.Platforms(PLATFORMS), made
+    return _local.platforms
+
+
+def with_usual(t: dict | None) -> dict | None:
+    """The platform the train usually has, at each stop still to come that hasn't been given one."""
+    if t is None or not t["headcode"] or not (p := platforms()):
+        return t
+    want = [c for c in t["calls"] if not (c["dep_plat"] or c["arr_plat"] or c["dep_actual"] or c["arr_actual"] or c["cancelled"])]  # fmt: skip
+    if want:
+        day = f"{t['rid'][:4]}-{t['rid'][4:6]}-{t['rid'][6:8]}"
+        at = [(c["tpl"], iso(c["dep"] if c["dep"] is not None else c["arr"])[11:16]) for c in want]
+        for c, u in zip(want, p.of_train(t["toc"], t["headcode"], at, day), strict=True):
+            c["usual"] = u
+    return t
 
 
 def ledger() -> sqlite3.Connection:
@@ -257,24 +311,26 @@ def freshness(now: int) -> dict:
         "label": "Demo with made-up trains. None of these trains are real."
         if DEMO
         else clock().label(),
+        "made_up": DEMO,
         "now": iso(now),
         "last_message": iso(last),
         "data_age_min": age,
         "stale": stale,
         "stale_reason": reason if stale else None,
         "partial": partial(now),
+        "filled": filled(now),
     }
 
 
 def partial(now: int) -> bool:
-    """A live board that began after today's timetable came in the night knows only some trains."""
-    row = board().con.execute("SELECT v FROM meta WHERE k = 'since'").fetchone()
-    if row is None:
-        return False  # recorded days are whole
-    midnight = datetime.fromtimestamp(now, LONDON).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    return float(row[0]) > midnight.timestamp() + TIMETABLE_AFTER_S
+    """A live board that missed a part of the night's list knows only some of today's trains."""
+    return missed_night(board().con, now)
+
+
+def filled(now: int) -> bool:
+    """Whether what was missed today has been put in from the timetable file."""
+    row = board().con.execute("SELECT v FROM meta WHERE k = 'filled'").fetchone()
+    return row is not None and row[0] == str(datetime.fromtimestamp(now, LONDON).date())
 
 
 def stop_state(call: dict, ev: str) -> dict:
@@ -299,6 +355,10 @@ def stop_state(call: dict, ev: str) -> dict:
         "late_min": late,
         "status": status,
         "platform": call[f"{ev}_plat"],
+        # on past days, for when nobody has said yet
+        "usual_platform": call.get("usual") if call[f"{ev}_plat"] is None else None,
+        # from the timetable file, and the feed has said nothing about it
+        "timetable_only": bool(call.get("filled")),
     }
 
 
@@ -374,6 +434,19 @@ def predictions(t: dict, now: int) -> dict:
     return {"items": [], "why_none": why}
 
 
+@app.get("/api/health")
+def health() -> JSONResponse:
+    """For a checker outside the server: 200 only while the train data is fresh and whole."""
+    try:
+        f = freshness(clock().now())
+        # gaps already filled from the timetable are nobody's trouble
+        short = f["partial"] and not f.get("filled")
+        ok, why = not (f["stale"] or short), f["stale_reason"] or ("some of today's trains are missing" if short else None)  # fmt: skip
+    except (HTTPException, sqlite3.Error):
+        ok, why = False, "the train board can't be read"
+    return JSONResponse({"ok": ok, "why": why}, 200 if ok else 503)
+
+
 @app.get("/api/status")
 def status() -> dict:
     now = clock().now()
@@ -385,7 +458,11 @@ def status() -> dict:
         **out,
         "board_days": json.loads(row[0])["days"],
         "ahead": ahead_days(now),
-        "model_runs": {"arrival": AR.ARRIVAL_RUN, "connection": scorer().run_id},
+        "run_by": {"name": OPERATED_BY or None, "contact": CONTACT or None},
+        "model_runs": {
+            "arrival": AR.ARRIVAL_RUN if LEDGER is not None else None,
+            "connection": scorer().run_id,
+        },
         "connection_hubs": [{"crs": h, "name": board().station_name(h)} for h in scorer().hubs],
     }
 
@@ -408,11 +485,6 @@ def ahead_days(now: int) -> dict | None:
         t.meta["first"], str(datetime.fromtimestamp(now, LONDON).date() + timedelta(days=1))
     )
     return {"first": first, "last": t.meta["last"], "made": t.meta["made"]} if first <= t.meta["last"] else None  # fmt: skip
-
-
-@lru_cache(maxsize=20_000)
-def _time_to_change(crs: str, arr_toc: str, dep_toc: str) -> float | None:
-    return minutes_needed(crs, arr_toc, dep_toc)
 
 
 def how_to_change(legs: list[dict], say) -> str | None:
@@ -444,11 +516,11 @@ _days_planned: dict = {}
 
 
 def _plan_day(o: str, d: str, on: date, made: int, t: TT.Timetable, way: str | None) -> list[dict]:  # fmt: skip
-    key = (o, d, on, made, way)
+    key = (o, d, on, made, way, EXTRA.get())
     if key not in _days_planned:
         if len(_days_planned) > 300:
             _days_planned.clear()
-        _days_planned[key] = t.plan(o, d, on, 0, 28 * 60, _time_to_change, way)
+        _days_planned[key] = t.plan(o, d, on, 0, 28 * 60, minutes_needed, way)
     return _days_planned[key]
 
 
@@ -499,8 +571,8 @@ def show_plan(on: date, j: dict, by: int | None = None, record: bool = False, st
     }  # fmt: skip
 
 
-def plan_ahead(o: str, d: str, on: date, lo: int, hi: int) -> list[dict]:
-    return [show_plan(on, j) for j in plan_day(o, d, on) if lo <= j["dep"] <= hi]
+def plan_ahead(o: str, d: str, on: date, lo: int, hi: int, way: str | None = None) -> list[dict]:
+    return [show_plan(on, j) for j in plan_day(o, d, on, way) if lo <= j["dep"] <= hi]
 
 
 def _minutes(text: str) -> int:
@@ -572,6 +644,9 @@ def one_plan(
     if not timetable().covers(on):
         raise HTTPException(422, "We only have trains for the next 12 weeks. Choose another day.")
     j = next((j for j in plan_day(o, d, on, way) if plan_id(j) == ident), None)
+    if j is None and EXTRA.get():  # found before they asked for more time at each change
+        EXTRA.set(0)
+        j = next((j for j in plan_day(o, d, on, way) if plan_id(j) == ident), None)
     if j is None:
         raise HTTPException(404, "That journey isn't in the timetable any more. Search again.")
     return o, d, j
@@ -596,7 +671,7 @@ def ahead_journey(
     for x, leg, then in zip(j["legs"], out["legs"], [*j["legs"][1:], None], strict=True):
         leg["to_platform"] = x["to_plat"]
         leg["wait_min"] = then["dep"] - x["arr"] if then else None
-        leg["needed_min"] = _time_to_change(x["to"], x["toc"], then["toc"]) if then and x["toc"] and then["toc"] else None  # fmt: skip
+        leg["needed_min"] = minutes_needed(x["to"], x["toc"], then["toc"]) if then and x["toc"] and then["toc"] else None  # fmt: skip
         leg["stops"] = [
             {"name": say(c["crs"]), "arrival": None if c["arr"] is None else TT.clock(on, c["arr"]), "departure": None if c["dep"] is None else TT.clock(on, c["dep"]),
              "platform": c["plat"], "ridden": c["ridden"]}
@@ -616,20 +691,41 @@ def ahead_calendar(
     """The journey as a calendar entry, for any phone or computer."""
     o, d, j = one_plan(origin, dest, on, ident, way)
     p = show_plan(on, j)
+    parts = [f"{hm(x['departure'])} to {hm(x['arrival'])}: {x['how'] or ('bus' if x['bus'] else 'train')} to {x['to']['name']}" for x in p["legs"]]  # fmt: skip
+    return calendar_file(f"{on}-{o}-{d}-{ident}", p["departure"], p["arrival"], p["legs"][0]["from"]["name"], p["legs"][-1]["to"]["name"], parts)  # fmt: skip
+
+
+def calendar_file(ident: str, start: str, end: str, a: str, z: str, parts: list[str]) -> Response:
     utc = lambda t: datetime.fromisoformat(t).astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")  # noqa: E731
     clean = lambda t: re.sub(r"([\\,;])", r"\\\1", t)  # noqa: E731
-    parts = [f"{hm(x['departure'])} to {hm(x['arrival'])}: {x['how'] or ('bus' if x['bus'] else 'train')} to {x['to']['name']}" for x in p["legs"]]  # fmt: skip
     text = "\\n".join(clean(x) for x in [*parts, "Times are from the timetable and can change. Check on the day."])  # fmt: skip
     rows = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Will I make my change//EN", "BEGIN:VEVENT",
-            f"UID:{on}-{o}-{d}-{ident}@will-i-make-my-change", f"DTSTAMP:{datetime.now(UTC):%Y%m%dT%H%M%SZ}",
-            f"DTSTART:{utc(p['departure'])}", f"DTEND:{utc(p['arrival'])}",
-            f"SUMMARY:{clean(p['legs'][0]['from']['name'])} to {clean(p['legs'][-1]['to']['name'])}",
-            f"LOCATION:{clean(p['legs'][0]['from']['name'])}", f"DESCRIPTION:{text}", "END:VEVENT", "END:VCALENDAR"]  # fmt: skip
+            f"UID:{ident}@will-i-make-my-change", f"DTSTAMP:{datetime.now(UTC):%Y%m%dT%H%M%SZ}",
+            f"DTSTART:{utc(start)}", f"DTEND:{utc(end)}",
+            f"SUMMARY:{clean(a)} to {clean(z)}",
+            f"LOCATION:{clean(a)}", f"DESCRIPTION:{text}", "END:VEVENT", "END:VCALENDAR"]  # fmt: skip
     # a line of a calendar file is at most 75 bytes, and goes on after a space
     folded = [
         r[:70] + "".join("\r\n " + r[i : i + 69] for i in range(70, len(r), 69)) for r in rows
     ]
     return Response("\r\n".join(folded) + "\r\n", media_type="text/calendar; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="journey.ics"'})  # fmt: skip
+
+
+@app.get("/api/journey.ics")
+def today_calendar(
+    mine: str = Query(pattern=RID_OR_CHANGE),
+    origin: str = Query(alias="from", pattern=CRS),
+    dest: str = Query(alias="to", pattern=CRS),
+) -> Response:
+    """A journey of today as a calendar entry, at its planned times."""
+    now = clock().now()
+    o, d = stations_asked(origin, dest)
+    me, say = _mine(mine, o, d, now), board().station_name
+    a, z = iso(me["start"]["dep"]), iso(me["finish"]["arr"])
+    parts = [f"Leaves {say(o)} at {hm(a)}", f"Arrives {say(d)} at {hm(z)}"]
+    if me["hub"]:
+        parts.insert(1, f"Change at {say(me['hub'])}")
+    return calendar_file(f"{mine}-{o}-{d}", a, z, say(o), say(d), parts)
 
 
 @app.get("/api/bus/{rid}")
@@ -679,7 +775,7 @@ def bus_and_train(o: str, d: str, lo: int, hi: int, now: int) -> list[dict]:
     def join(first: dict, seconds: list[dict]) -> None:
         good = []
         for x in seconds:
-            need = _time_to_change(first["to"], first["toc"], x["toc"])
+            need = minutes_needed(first["to"], first["toc"], x["toc"])
             if need is not None and need * 60 <= x["dep"] - first["arr"] <= wait:
                 good.append(x)
         if good:
@@ -710,7 +806,7 @@ def bus_and_train(o: str, d: str, lo: int, hi: int, now: int) -> list[dict]:
     t = timetable()
     today = datetime.fromtimestamp(lo, LONDON).date()
     for w in t._walks(d, today) if t else ():
-        off = _time_to_change(w[0], "", "")
+        off = minutes_needed(w[0], "", "")
         for r in by_stop.get(w[0], ()) if off is not None else ():
             dep = r["arr"] + int(off) * 60
             foot = {**row(w[0], d, dep, dep + w[1] * 60, None, False), "how": w[2]}
@@ -743,7 +839,15 @@ def window(at: str | None, minutes: int, now: int) -> tuple[int, int, int]:
     lo = uk_time(at) if at else now
     row = board().con.execute("SELECT v FROM meta WHERE k = 'board'").fetchone()
     days = [datetime.fromisoformat(d).replace(tzinfo=LONDON) for d in json.loads(row[0])["days"]]
-    if not days[0].timestamp() <= lo < (days[-1] + timedelta(days=1)).timestamp():
+    if not days:
+        raise HTTPException(503, "The timetable is still coming in. Try again in a few minutes.")
+    end = days[-1] + timedelta(days=1)
+    if board().con.execute("SELECT 1 FROM meta WHERE k = 'since'").fetchone():
+        # live, the trains after midnight are known the evening before; the rest come in the night
+        end = end.replace(hour=G.NIGHT_ENDS)
+        if lo >= end.timestamp():
+            raise HTTPException(422, "Trains for then aren't in yet. Each day's timetable comes in overnight, by about 4 in the morning.")  # fmt: skip
+    if not days[0].timestamp() <= lo < end.timestamp():
         raise HTTPException(422, "No timetable is loaded for that time.")
     return lo, lo + minutes * 60, lo if at else lo - LOOK_BACK_S
 
@@ -792,6 +896,7 @@ def trains(
     o, d = stations_asked(origin, dest)
     lo, _, _ = window(at, window_min, now)
     found = find_trains(o, d, at, window_min, now, limit)
+    full = Y.fullness(sys.modules[__name__], [t["rid"] for t, *_ in found], now)
     return {
         "from": {"crs": o, "name": b.station_name(o)},
         "to": {"crs": d, "name": b.station_name(d)} if d else None,
@@ -807,6 +912,7 @@ def trains(
                 "arrival": stop_state(z, "arr"),
                 "stops": sum(a["seq"] < c["seq"] < z["seq"] for c in t["calls"]),
                 "coaches": a["coaches"],
+                "full": full.get(t["rid"]),
                 "why": G.why(t),
                 "record": G.record(sys.modules[__name__], t, z),
             }
@@ -815,6 +921,7 @@ def trains(
         "buses": buses_out(o, d, lo, lo + window_min * 60, now),
         # a bus from here to somewhere else on the way may be part of the journey
         "mixed": bus_and_train(o, d, lo, lo + window_min * 60, now) if d else [],
+        "notes": Y.notes_for(sys.modules[__name__], now, [o, d], (o, d)) if d else [],
         "buses_elsewhere": len(b.buses(o, None, lo, lo + window_min * 60, now)) if d else 0,
         "freshness": freshness(now),
     }
@@ -852,7 +959,7 @@ def find_trains(
 def train(
     rid: str = UrlPath(pattern=RID), dest: str | None = Query(None, alias="to", pattern=CRS)
 ) -> dict:
-    now = clock().now()
+    now, me = clock().now(), sys.modules[__name__]
     t = known_train(rid, now)
     if t is None:
         raise HTTPException(404, "No such train is known at this time.")
@@ -879,6 +986,13 @@ def train(
         "warning": turn_out(t, now),
         "record": end and G.record(sys.modules[__name__], t, end, strip=True),
         "record_at": end and (end["name"] or end["tpl"]),
+        "loading": Y.coaches(me, rid, now),
+        "notes": Y.notes_for(
+            me,
+            now,
+            [c["crs"] for c in t["calls"] if c["dep_actual"] is None],
+            (dest and dest.upper(),),
+        ),
         "freshness": freshness(now),
     }
 
@@ -950,6 +1064,8 @@ def judge(changes: list[Change], now: int) -> list[dict]:
             why = "These trains join or split here, so you may not need to change. Ask staff which coaches to use."
         elif c.ca["tpl"] != c.cz["tpl"]:
             why = "These trains use separate parts of the station, which the model doesn't cover."
+        elif EXTRA.get() and c.need is not None and c.gap < c.need <= c.gap + EXTRA.get():
+            why = f"The timetable leaves {c.gap:.0f} minutes here, and you asked for {c.need:.0f}. Choose a later train, or change your settings."
         elif not c.fits():
             why = "This change is outside what the model covers."
         elif at < first:
@@ -975,6 +1091,7 @@ def judge(changes: list[Change], now: int) -> list[dict]:
             "first_score_at": iso(first) if not live and c.fits() and at < first else None,
             "scored_at": iso(at) if live else None,
             "minutes_needed": c.need,
+            "extra_min": EXTRA.get(),
             "planned_gap_min": round(c.gap),
             "expected_gap_min": None if off else round((best(c.cz, "dep") - best(c.ca, "arr")) / 60),
             "uncertain": s["stale"] if live else None,
@@ -1402,7 +1519,8 @@ def options(
     # one that starts on the same first train is not another choice at this station
     first = mine.split("-")[0] if mine else None
     others = [x for x in found if not x["cancelled"] and x["id"].split("-")[0] != first]
-    others.sort(key=lambda x: (x["likely"], -x["start"]["dep"]))
+    # one whose end nobody can put a time to is still a way there, and goes last
+    others.sort(key=lambda x: (x["likely"] is None, x["likely"] or 0, -x["start"]["dep"]))
     said = J.advise(me, others) if me and waiting else None
     return {
         "from": {"crs": o, "name": board().station_name(o)},
@@ -1577,7 +1695,9 @@ def claim(
     if me["kind"] == "change":
         ca = next(c for c in trains[0]["calls"] if c["crs"] == part[2] and c["arr"] is not None)
         cz = next(c for c in trains[1]["calls"] if c["crs"] == part[2] and c["dep"] is not None)
-        need = (minutes_needed(part[2], *me["tocs"]) or 0) * 60
+        need = (
+            official_minutes(part[2], *me["tocs"]) or 0
+        ) * 60  # a claim goes by the official one
         ready = None if ca["arr_actual"] is None else ca["arr_actual"] + need
         made = ready is not None and cz["dep_actual"] is not None and ready <= cz["dep_actual"]
         if made:
@@ -1639,6 +1759,7 @@ class Question(BaseModel):
     tickets: list[Ticket] = Field([], max_length=8)
     again: str | None = Field(None, max_length=12)  # what was asked, when we asked which ticket
     after: int | None = Field(None, ge=0, le=4_000_000_000)  # from the last answer
+    extra: int = Field(0, ge=0, le=MOST_EXTRA)  # minutes wanted on top at each change
 
 
 @lru_cache(maxsize=2)
@@ -1654,6 +1775,7 @@ def all_stations() -> tuple[dict, ...]:
 @app.post("/api/ask")
 def ask(q: Question) -> dict:
     """A typed question, answered from the train data. The text is not kept or logged."""
+    EXTRA.set(q.extra)
     page = q.page.model_dump(by_alias=True)
     page = {k: v.upper() if v else None for k, v in page.items()}
     tickets = [t.model_dump(by_alias=True) for t in q.tickets]
@@ -1750,8 +1872,10 @@ def scorecard() -> dict:
     return card
 
 
-G.add(app, sys.modules[__name__])
 N.add(app, sys.modules[__name__])
+Y.add(app, sys.modules[__name__])
+W.add(app)
+last_trains = G.add(app, sys.modules[__name__])
 
 # last, so that it never hides an /api path
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="site")

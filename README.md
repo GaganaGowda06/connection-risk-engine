@@ -80,7 +80,7 @@ docker compose up --build api
 curl -s localhost:8000/health
 curl -s -X POST localhost:8000/risk -H 'content-type: application/json' -d '{"rid":"202610178700432"}'
 curl -s -X POST localhost:8000/connection -H 'content-type: application/json' -d '{"in_rid":"202610176700683","out_rid":"202610176742156"}'
-docker compose down
+docker compose --profile api down
 ```
 
 Stop anything already listening on port 8000 first. With Colima, clone under your home folder, because that is the only host path it shares with containers. This starts the Stage 6 network service, the SQLite-backed FastAPI with `/risk`, `/connection`, `/inbound`, `/health` and the freshness guard. If the real replay ledger (`data/interim/serve/state_oot`, built from your own RDM data by the stage scripts) is missing, it serves the committed sample ledger in `data/sample/`: derived scores for one replay hour (2026-10-17 18:00 to 19:00 UTC), about 2.5 MB, no raw Darwin or Train Describer data. Only services scored in that hour answer. `/health` and every response carry the run ids 1e197857 (arrival), c0a08ab4 (calibration) and cd4ac6e9 (P(miss)) and the `stale` flag. The passenger website is separate, below.
@@ -117,14 +117,20 @@ The site also does three things for a whole journey. The numbers are from valida
 - It warns when a train's vehicle is running too late on its previous trip, even while the feed still shows it on time. An hour before departure, 46% of 914 warned trains left 5 or more minutes late, against 4% of the others. It catches about 6% of late starts (`reports/passenger/turns.json`).
 - It finds the latest journey that is there by a given time with the chance asked for. Picks asked to be 90% sure were in time 90% and 96% of the time on two pairs of days (`reports/passenger/trips.json`, `trips_2026-09-25.json`).
 - It follows a journey and says when the plan should change. In 1,046 replayed journeys it suggested a quicker way 34 times, and 31 of those arrived sooner (`reports/passenger/following.json`). The page has to stay open.
+- Live, it shows the railway's own messages about lines and lifts, how full each coach is where the company sends it, where the train is on a map, and journeys with several changes.
+- When no platform has been given, it shows the one the train usually has. On 580,580 stops from October to December, each predicted from earlier days only, it had an answer for 88% and was right 98% of the time, but at big stations only 77% to 94% (`reports/passenger/platforms.json`, `scripts/passenger_platforms.py --check`).
+- Somebody who needs longer can ask for 5 to 20 more minutes at every change. On two recorded days the stated chances stayed within 0.025 of what happened on average (`reports/passenger/extra_time.json`).
 
-It works as an app: tabs, station boards, saved journeys, the nearest station, and it can be put on a phone's home screen. With no signal it shows the last times it had and says when they are from. There are no accounts, tickets or payments, and saved journeys and location stay on the device. Three pages come from past days (74 days, 2026-07-25 to 2026-10-07):
-
+It works as an app: tabs, station boards, saved journeys, the nearest station, and it can be put on a phone's home screen. With no signal it shows the last times it had and says when they are from. There are no accounts and no payments. Tickets are marked as not valid for travel, and are there to show changes of train, refunds and claims. Saved journeys, tickets and location stay on the device; `#/privacy` on the site says what the server uses. Three pages come from past days (74 days, 2026-07-25 to 2026-10-07):
 - Every train has its own record: on time, late or cancelled on the last weekdays, Saturdays or Sundays, with the reasons given, such as a shortage of train crew. `scripts/passenger_history.py` builds it.
 - Every route shows how it runs hour by hour, with its most and least reliable trains.
 - The last way home, and the one to aim for so that there is still a train behind it.
 
 The site can also run live: `python -m rail_risk.passenger.run --live --go-live` fills the board from the feed as messages arrive and can alert a phone when the page is closed. This was tested on recorded days and connected to the real feed on Christmas morning 2026, when few trains ran. A normal weekday has not been tried live. `infra/HOSTING.md` has the steps for a server.
+
+On a server, `/api/health` answers 503 when the train data has stopped or part of a day is missing, and `python -m rail_risk.passenger.backup` copies what can't be made again.
+
+Refund amounts are shown only for companies whose own Delay Repay page was read, each with its address and date in `config/delay_repay.yaml`. For the others the site links to the company's page and gives no amount.
 
 Reasons use National Rail's 2016 wording. Newer codes are shown as not named.
 

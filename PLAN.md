@@ -176,3 +176,13 @@ Evidence: recorded days, and the real feed on Christmas morning (83 trains). DEC
 Open: the live site on a normal weekday, a real iPhone, a server and a domain.
 Added the same day: records to 2026-12-21 and a nightly step for new days, a crowd test, a self-check. Demo tickets with refund answers in the chat, and the chat on its own page.
 Next: an end date for the kept days, so that the nightly step can add them; current reason wording from the feed's reference file.
+
+### Stage 18: fit to open to the public - BUILT 2026-12-30
+Built: a credit to National Rail on every page, a privacy page, `/api/health` for an outside checker, messages to an address of the owner's choice when something is wrong, a backup and its restore, a limit on alerts for each visitor, one button that really clears everything on the device, and a CI job that builds and starts the site's container.
+Evidence: DECISIONS.md, 2026-12-30.
+Open: a server and a domain, the name and address for the privacy page, National Rail's logo and their answer on showing our ranges beside Darwin's times, the timetable file's terms, a real iPhone.
+Added 2026-12-31: disruption, lift and station messages, how full each coach is, a train map, journeys of today with more than one change, and a day filled from the timetable when its list was missed.
+
+Added the same day, second round: usual platforms, extra time at changes, via and avoid for today, sorting, take me home, usual train, when to set off, meeting somebody, reading aloud, a calendar entry for today, and rights and help on a page and in the chat.
+
+Next: a chance for journeys with two changes; step-free routes; Delay Repay rules of the companies whose pages could not be read.

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
 
+from rail_risk.ingest.mct import MctError
 from rail_risk.passenger import history as R
 from rail_risk.passenger.past import day_kind
 
@@ -30,6 +31,15 @@ SURE_ENOUGH = 0.8  # the last way home has to work this often
 NIGHT_ENDS = 4  # the last trains of a day run until 4 in the morning
 _lock = threading.Lock()
 _network: dict = {}
+
+
+def change_time(A, crs: str) -> float | None:
+    """Only shown on the station page, so a site without the file leaves it out. Changes and claims
+    are worked out from it and still stop."""
+    try:
+        return A.official_minutes(crs, "", "")
+    except MctError:
+        return None
 
 
 def history(A) -> R.History | None:
@@ -178,7 +188,7 @@ def add(app: FastAPI, A) -> None:
             })  # fmt: skip
             if len(out) == limit:
                 break
-        return {"station": {"crs": crs, "name": b.station_name(crs)}, "kind": kind, "searched_from": A.iso(lo),
+        return {"station": {"crs": crs, "name": b.station_name(crs), "change_min": change_time(A, crs)}, "kind": kind, "searched_from": A.iso(lo),
                 "trains": out, "buses": A.buses_out(crs, None, lo, hi, now) if kind == "dep" else [],
                 "freshness": A.freshness(now)}  # fmt: skip
 
@@ -280,3 +290,5 @@ def add(app: FastAPI, A) -> None:
         names = {s["crs"]: s["name"] for s in A.all_stations()}
         return {"places": [[p["crsCode"], names[p["crsCode"]], round(p["lat"], 4), round(p["long"], 4)]
                            for p in _places(PLACES) if p["crsCode"] in names]}  # fmt: skip
+
+    return last

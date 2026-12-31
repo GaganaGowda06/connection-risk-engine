@@ -82,7 +82,7 @@ def test_two_tickets_are_asked_about_and_the_reply_is_understood(client):  # noq
 
 def test_tickets_are_listed_and_never_change_a_question_about_another_train(client):  # noqa: F811
     c = client("08:50")
-    assert "2 demo tickets" in asked(c, "show my tickets", [ONE, TWO])["answer"]
+    assert "2 tickets" in asked(c, "show my tickets", [ONE, TWO])["answer"]
     other = asked(c, "where is the 10:20 from Birmingham New Street to London Euston", [ONE])
     assert other["page"]["mine"] == OUT
     bad = {**ONE, "price": -1}
@@ -207,7 +207,9 @@ def test_a_missed_train_and_things_we_do_not_know(client):  # noqa: F811
     assert c.get("/api/ahead?from=BHM&to=EUS&on=2026-12-29").status_code == 503  # none loaded
 
 
-def test_the_one_after_that_and_other_follow_ups(client):  # noqa: F811
+def test_the_one_after_that_and_other_follow_ups(client, monkeypatch):  # noqa: F811
+    from rail_risk.passenger import api as A
+
     c = client("08:50")
     page = {"from": "BHM", "to": "EUS"}
     first = asked(c, "next train to London Euston", [], page)
@@ -218,7 +220,13 @@ def test_the_one_after_that_and_other_follow_ups(client):  # noqa: F811
     assert "can't find another" in done["answer"]
     assert "can't answer" in asked(c, "where is the nearest pub", [])["answer"]
     assert "target" in asked(c, "what is the nearest station", [])["answer"]
-    assert asked(c, "last train today", [], page)["about"] == "next"
+    last = asked(c, "last train today", [], page)
+    assert last["about"] == "next" and last["answer"].startswith("The last way from Birmingham")
+    assert "#/last?from=BHM&to=EUS" in last["links"][0]["href"]
+    monkeypatch.setattr(A, "partial", lambda now: True)
+    assert (
+        "can't say which train is last" in asked(c, "when is the last train?", [], page)["answer"]
+    )
 
 
 def test_a_second_change_is_found_and_has_to_save_time():
@@ -272,11 +280,11 @@ def test_a_bus_and_a_train_make_one_journey(client, monkeypatch):  # noqa: F811
     ten = A.uk_time("2026-10-08T10:20")
     bus = [stop("COV", 1, None, ten - 3600), stop("BHM", 2, ten - 1500, None)]
     monkeypatch.setattr(Board, "bus_runs", lambda self, crs, ev, *_: [bus] if (crs, ev) == ("COV", "dep") else [])  # fmt: skip
-    monkeypatch.setattr(A, "_time_to_change", lambda *_: 10)
+    monkeypatch.setattr(A, "minutes_needed", lambda *_: 10)
     got = A.bus_and_train("COV", "EUS", now, now + 7200, now)
     assert [(x["bus"], x["to"]["crs"]) for x in got[0]["legs"]] == [(True, "BHM"), (False, "EUS")]
     assert got[0]["change"].startswith("change at")
-    monkeypatch.setattr(A, "_time_to_change", lambda *_: 26)
+    monkeypatch.setattr(A, "minutes_needed", lambda *_: 26)
     assert A.bus_and_train("COV", "EUS", now, now + 7200, now) == []  # too tight
     assert c is not None
 
@@ -318,7 +326,7 @@ def test_a_journey_of_another_day_opens_with_every_stop(client, tmp_path, monkey
     TT.build(tiny_zip(tmp_path), path, date(2026, 12, 25))
     c = client("08:50")
     monkeypatch.setattr(A, "TIMETABLE", path)
-    monkeypatch.setattr(A, "_time_to_change", lambda *_: 10)
+    monkeypatch.setattr(A, "minutes_needed", lambda *_: 10)
     A._days_planned.clear()
     ask = {"from": "BRI", "to": "EUS", "on": "2026-12-29"}
     j = c.get("/api/ahead", params={**ask, "at": "00:00"}).json()["journeys"][0]

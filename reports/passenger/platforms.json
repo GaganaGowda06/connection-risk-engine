@@ -1,0 +1,65 @@
+{
+  "from": "2026-10-01",
+  "stops_asked": 580580,
+  "share_told": 0.877,
+  "share_right": 0.984,
+  "by_share_of_past_days": [
+    {
+      "from": 0.7,
+      "stops": 8479,
+      "right": 0.775
+    },
+    {
+      "from": 0.8,
+      "stops": 18131,
+      "right": 0.85
+    },
+    {
+      "from": 0.9,
+      "stops": 482742,
+      "right": 0.993
+    }
+  ],
+  "big_stations": {
+    "Birmingham New Street": {
+      "told": 0.735,
+      "right": 0.831
+    },
+    "Edinburgh": {
+      "told": 0.921,
+      "right": 0.876
+    },
+    "London Euston": {
+      "told": 0.534,
+      "right": 0.862
+    },
+    "London Kings Cross": {
+      "told": 0.837,
+      "right": 0.86
+    },
+    "Leeds": {
+      "told": 0.879,
+      "right": 0.924
+    },
+    "Manchester Piccadilly": {
+      "told": 0.981,
+      "right": 0.941
+    },
+    "London Paddington": {
+      "told": 0.597,
+      "right": 0.78
+    },
+    "Reading": {
+      "told": 0.71,
+      "right": 0.868
+    },
+    "London Waterloo": {
+      "told": 0.796,
+      "right": 0.768
+    },
+    "York": {
+      "told": 0.869,
+      "right": 0.885
+    }
+  }
+}

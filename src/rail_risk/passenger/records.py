@@ -26,11 +26,13 @@ from rail_risk.ingest import pport_extract as P
 from rail_risk.logging import get_logger
 from rail_risk.passenger import history as R
 from rail_risk.passenger import past as H
+from rail_risk.passenger import platforms as L
 from rail_risk.passenger.clock import LONDON
 
 FOLDER = Path(os.environ.get("RAIL_RECORDS", "data/interim/passenger/records"))
 PAST = Path(os.environ.get("RAIL_PAST", "data/interim/passenger/past.sqlite"))
 HISTORY = Path(os.environ.get("RAIL_HISTORY", R.HISTORY))
+PLATFORMS = Path(os.environ.get("RAIL_PLATFORMS", L.PLATFORMS))
 LIVE_BOARD = Path(os.environ.get("RAIL_BOARD", "data/interim/passenger/live.sqlite"))
 MOST_DAYS = 150  # about five months; older days say little about today's timetable
 DAY_ENDS = 4  # the last trains of a day run until 4 in the morning
@@ -154,7 +156,7 @@ def rebuild(folder: Path, out: Path) -> dict:
     return R.pack(files, [date.fromisoformat(f.stem) for f in files], out)
 
 
-def add(board: Path, day: date, folder: Path = FOLDER, out: Path = HISTORY, past: Path | None = None) -> dict:  # fmt: skip
+def add(board: Path, day: date, folder: Path = FOLDER, out: Path = HISTORY, past: Path | None = None, plats: Path | None = None) -> dict:  # fmt: skip
     if kept(day):
         raise PermissionError(f"{day} is kept for the next final test")
     folder.mkdir(parents=True, exist_ok=True)
@@ -164,13 +166,16 @@ def add(board: Path, day: date, folder: Path = FOLDER, out: Path = HISTORY, past
     got = {"day": str(day), "stops": n, **rebuild(folder, out)}
     if past and past.exists() and (rows := board_runs(board, day, hub_places())):
         got["change_days"] = H.add_runs(rows, past, MOST_DAYS)
+    if plats and plats.exists():
+        got["platforms"] = L.add_day(board, day, plats)
     return got
 
 
 def seed() -> None:
     """On a server the built files are read-only: the ones that grow start as copies of them."""
     home = Path("data/interim/passenger")
-    for here, start in ((HISTORY, home / "history.sqlite"), (PAST, home / "past.sqlite")):
+    for here in (HISTORY, PAST, PLATFORMS):
+        start = home / here.name
         if not here.exists() and start.exists():
             here.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(start, here)
@@ -186,7 +191,7 @@ def nightly(now=time.time, sleep=time.sleep) -> None:
         day = t.date() - timedelta(days=1)
         if t.time() >= ADD_AT and done != day:
             try:
-                log.info("day_added", **add(LIVE_BOARD, day, past=PAST))
+                log.info("day_added", **add(LIVE_BOARD, day, past=PAST, plats=PLATFORMS))
             except (PermissionError, NotWhole) as e:
                 log.info("day_not_added", why=str(e))
             done = day
@@ -201,12 +206,13 @@ def main() -> int:
     ap.add_argument("--folder", type=Path, default=FOLDER)
     ap.add_argument("--out", type=Path, default=HISTORY)
     ap.add_argument("--past", type=Path, help="the file of past changes to add the day to")
+    ap.add_argument("--platforms", type=Path, help="the file of usual platforms to add the day to")
     a = ap.parse_args()
     if a.do == "nightly":
         nightly()
     if a.day is None:
         ap.error("add needs --day")
-    print(add(a.board, a.day, a.folder, a.out, a.past))
+    print(add(a.board, a.day, a.folder, a.out, a.past, a.platforms))
     return 0
 
 

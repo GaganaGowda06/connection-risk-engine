@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import sqlite3
 from datetime import date
 
@@ -139,11 +140,12 @@ def client(day, monkeypatch):
     con.close()
     monkeypatch.setattr(A, "BOARD", day / "board.sqlite")
     monkeypatch.setattr(A, "LEDGER", day / "ledger.sqlite")
+    monkeypatch.setattr(A, "PLATFORMS", day / "no-platforms.sqlite")
     monkeypatch.setattr(A, "_local", type("L", (), {})())
     monkeypatch.setattr(A, "scorer", FakeScorer)
     monkeypatch.setattr(A, "_trains", {})
     A._asked.update(minute=0, by={})
-    monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
+    monkeypatch.setattr(A, "official_minutes", lambda *a: 12.0)
     c = TestClient(A.app)
 
     def at(hhmm):
@@ -281,7 +283,7 @@ def test_a_route_without_a_model_gets_a_range_from_past_days(client, monkeypatch
 
 
 def test_the_change_answer_follows_the_clock(client, monkeypatch):
-    monkeypatch.setattr(A, "minutes_needed", lambda *a: 12.0)
+    monkeypatch.setattr(A, "official_minutes", lambda *a: 12.0)
 
     def ask(at):
         q = {"inbound": IN, "outbound": OUT, "hub": "BHM"}
@@ -625,11 +627,16 @@ def test_the_pages_are_served_and_load_nothing_from_outside(client):
     for f in ("/", "/app.js", "/app.css", "/icon.svg"):
         r = c.get(f)
         assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
-        assert not [
-            u
-            for u in ("http://", "https://")
-            if u in r.text.replace("http://www.w3.org/2000/svg", "")
-        ]
+        # the only outside addresses are links somebody can press: credits, licences and the ICO
+        assert set(re.findall(r"https?://[\w.-]+", r.text)) <= {
+            "http://www.w3.org",
+            "https://www.nationalrail.co.uk",
+            "https://github.com",
+            "https://opendatacommons.org",
+            "https://www.nationalarchives.gov.uk",
+            "https://ilovetrains.co.uk",
+            "https://ico.org.uk",
+        }
     js = c.get("/app.js").text
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "eval(" not in js
     assert c.get("/api/nothing").status_code == 404
